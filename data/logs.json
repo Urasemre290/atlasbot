@@ -1,0 +1,22 @@
+[
+  {
+    "source": "system",
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "command": "Connection to web.whatsapp.com was lost (code: 408): WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)",
+    "status": "error",
+    "errorDetail": "Connection to web.whatsapp.com lost (code: 408): WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)",
+    "id": "log_83ece42f",
+    "timestamp": "2026-12-23T17:31:16.968Z"
+  },
+  {
+    "source": "system",
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "command": "Connection to web.whatsapp.com was lost (code: 408): WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)",
+    "status": "error",
+    "errorDetail": "Connection to web.whatsapp.com lost (code: 408): WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)",
+    "id": "log_6307fe4a",
+    "timestamp": "2026-12-23T17:30:30.941Z"
+  }
+]
