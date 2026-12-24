@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.local
+.wwebjs_auth
+.wwebjs_cache
+.wa_auth
+# Kişisel veriler (sohbet hafızası, rehber, günlükler, yönetici PIN özeti, ayarlar)
+data/
+*.log
+.DS_Store
