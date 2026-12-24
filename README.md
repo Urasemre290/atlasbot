@@ -39,7 +39,7 @@ Turn automatic replies off in the panel's settings if you do not want this.
 ## Quick start (Node.js)
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/atlas-bot.git
+git clone https://github.com/Urasemre290/atlasbot.git
 cd atlas-bot
 npm install
 npm start
@@ -56,7 +56,7 @@ npm start
 docker compose up -d --build
 ```
 
-Open **http://localhost:3000**. See [DOCKER.md](DOCKER.md) for details (Turkish).
+Open **http://localhost:3000**. See [DOCKER.md](DOCKER.md) for details ().
 
 ## First use
 
