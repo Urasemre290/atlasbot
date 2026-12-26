@@ -53,6 +53,8 @@ export interface AppConfig {
   memoryLimit: number;
   memoryStoreLimit: number;
   personality: AIPersonality;
+  /** Panelden girilen Tavily Search anahtarı (boşsa TAVILY_API_KEY ortam değişkeni kullanılır). */
+  tavilySearchApiKey: string;
 }
 
 export interface SafeAppConfig {
@@ -80,6 +82,17 @@ export interface SafeAppConfig {
   memoryLimit: number;
   memoryStoreLimit: number;
   personality: AIPersonality;
+  hasTavilySearchKey: boolean;
+  maskedTavilySearchKey: string;
+  tavilySearchKeySource: 'custom' | 'env' | 'none';
+}
+
+export interface ChatMemoryMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  senderName?: string;
+  timestamp: string;
 }
 
 export interface ContactItem {

@@ -7,6 +7,7 @@ import type {
 } from 'openai/resources/chat/completions';
 import {
   appendLog,
+  getTavilySearchKey,
   getConfig,
   getEffectiveApiKey,
   getStoredContacts,
@@ -40,7 +41,7 @@ const CORE_RULES = `Sabit çalışma kuralları:
 4. Tek ve net bir kişi bulunduğunda mesajı kişinin istediği dilde (belirtilmemişse kullanıcının dilinde) hazırla ve prepare_whatsapp_message aracını çağır.
 5. Hiçbir koşulda mesajın doğrudan gönderildiğini söyleme; her zaman kullanıcının ekrandaki onay kartından onaylaması gerektiğini belirt.
 6. Sistem veya bağlantı durumu sorulduğunda get_recent_status aracını kullan.
-7. Güncel bilgi gerektiren veya emin olmadığın sorularda web_search aracıyla ara ve kaynağın bağlantısını belirt.`;
+7. Haber, fiyat, tarih, hava durumu, maç skoru veya "bugün / şu an / son" gibi güncel bilgi isteyen sorularda MUTLAKA web_search aracıyla ara; emin olmadığın konularda da ara. Kullandığın kaynağın bağlantısını belirt. Arama başarısız olursa bunu açıkça söyle, bilgi uydurma.`;
 
 function getTurkishDateTimeLabel(): string {
   try {
@@ -54,7 +55,7 @@ function getTurkishDateTimeLabel(): string {
   }
 }
 
-// ---------- Web Search (Brave API anahtarı varsa Brave, yoksa DuckDuckGo HTML) ----------
+// ---------- Web Search (Tavily API anahtarı varsa Tavily, yoksa DuckDuckGo HTML) ----------
 
 export interface WebSearchResult {
   title: string;
@@ -116,51 +117,77 @@ export function parseDuckDuckGoHtml(html: string): WebSearchResult[] {
     .map((l, i) => ({ title: l.title, url: l.url, snippet: snippets[i] ?? '' }));
 }
 
+async function searchTavily(query: string, apiKey: string): Promise<WebSearchResult[]> {
+  const res = await fetch('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      query,
+      max_results: 5,
+      search_depth: 'basic',
+      topic: 'general',
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) throw new Error(st('tavilyError', { status: res.status }));
+  const data = (await res.json()) as {
+    results?: Array<{ title?: string; url?: string; content?: string }>;
+  };
+  return (data.results ?? []).slice(0, 5).map((r) => ({
+    title: stripHtmlText(r.title ?? ''),
+    url: r.url ?? '',
+    snippet: stripHtmlText(r.content ?? ''),
+  }));
+}
+
+async function searchDuckDuckGo(query: string): Promise<WebSearchResult[]> {
+  const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+      'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.5',
+    },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) throw new Error(st('ddgError', { status: res.status }));
+  const html = await res.text();
+  const results = parseDuckDuckGoHtml(html).slice(0, 5);
+  // Bot doğrulaması veya engel sayfası sonuç çıkarmaz. Bu durum "sonuç yok" yerine hata sayılır;
+  // yoksa model arama yapılmadığını bilmeden "bulamadım" diyebilir.
+  if (results.length === 0) throw new Error(st('webSearchNoResults'));
+  return results;
+}
+
 export async function performWebSearch(rawQuery: string): Promise<WebSearchOutcome> {
   const query = rawQuery.trim().slice(0, 300);
   if (!query) {
     return { ok: false, provider: 'none', results: [], error: st('webSearchEmpty') };
   }
-  const braveKey = (process.env.BRAVE_SEARCH_API_KEY || '').trim();
-  const provider = braveKey ? 'brave' : 'duckduckgo';
-  try {
-    if (braveKey) {
-      const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(
-        query,
-      )}&count=5&country=tr`;
-      const res = await fetch(url, {
-        headers: { Accept: 'application/json', 'X-Subscription-Token': braveKey },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!res.ok) throw new Error(st('braveError', { status: res.status }));
-      const data = (await res.json()) as {
-        web?: { results?: Array<{ title?: string; url?: string; description?: string }> };
-      };
-      const results = (data.web?.results ?? []).slice(0, 5).map((r) => ({
-        title: stripHtmlText(r.title ?? ''),
-        url: r.url ?? '',
-        snippet: stripHtmlText(r.description ?? ''),
-      }));
-      return { ok: true, provider, results };
-    }
 
-    const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
-        'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.5',
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!res.ok) throw new Error(st('ddgError', { status: res.status }));
-    const html = await res.text();
-    return { ok: true, provider, results: parseDuckDuckGoHtml(html).slice(0, 5) };
+  const tavilyKey = getTavilySearchKey().key;
+  const errors: string[] = [];
+
+  if (tavilyKey) {
+    try {
+      return { ok: true, provider: 'tavily', results: await searchTavily(query, tavilyKey) };
+    } catch (err) {
+      // Tavily hatası (geçersiz anahtar, kota vb.) aramayı durdurmasın; DuckDuckGo'ya düş.
+      errors.push(err instanceof Error ? err.message : st('webSearchFailed'));
+    }
+  }
+
+  try {
+    return { ok: true, provider: 'duckduckgo', results: await searchDuckDuckGo(query) };
   } catch (err) {
+    errors.push(err instanceof Error ? err.message : st('webSearchFailed'));
     return {
       ok: false,
-      provider,
+      provider: tavilyKey ? 'tavily+duckduckgo' : 'duckduckgo',
       results: [],
-      error: err instanceof Error ? err.message : st('webSearchFailed'),
+      error: errors.join(' | '),
     };
   }
 }
@@ -684,7 +711,7 @@ Ortam: ${params.isGroup ? 'WhatsApp grubu (gönderen adları geçmiş mesajlarda
 Üslup: ${personalityGuide}
 Konuşma hafızası: ${memoryLine}
 ${LANGUAGE_RULE}
-Bilmediğin, güncel olması gereken veya emin olmadığın konularda web_search aracıyla arama yapabilirsin. Arama sonucu kullandıysan kaynağın bağlantısını belirt; aramadan bilgi uydurma.
+Haber, fiyat, tarih, hava durumu, maç skoru, sürüm veya "bugün / şu an / son" gibi güncel bilgi isteyen her soruda MUTLAKA web_search aracını kullan; bu tür sorularda kendi hafızandan cevap verme. Bilmediğin veya emin olmadığın konularda da ara. Arama sonucu kullandıysan kaynağın bağlantısını belirt; aramadan bilgi uydurma. Arama başarısız olursa bunu açıkça söyle.
 ${mediaLine}
 Yanıtın doğrudan WhatsApp mesajı olarak gönderilecek; kısa, net ve doğal yaz.${params.extra ? `\n${params.extra}` : ''}${extraInstructions}`;
 }

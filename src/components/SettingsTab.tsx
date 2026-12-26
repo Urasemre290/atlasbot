@@ -1,6 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent } from 'react';
 import {
   Save,
+  ChevronDown,
+  ChevronUp,
+  Search,
   FlaskConical,
   CheckCircle2,
   AlertTriangle,
@@ -18,6 +21,7 @@ import {
 import type {
   AIPersonality,
   AIProviderId,
+  ChatMemoryMessage,
   MemoryChatSummary,
   MemoryStats,
   ProviderPreset,
@@ -48,6 +52,8 @@ interface SettingsTabProps {
   memoryChats: MemoryChatSummary[];
   onClearMemory: () => Promise<string | null>;
   onDeleteChatMemory: (chatId: string) => Promise<string | null>;
+  onLoadChatMessages: (chatId: string) => Promise<{ messages: ChatMemoryMessage[]; error?: string }>;
+  onDeleteChatMessages: (chatId: string, ids: string[]) => Promise<string | null>;
 }
 
 const PERSONALITY_IDS: Array<{
@@ -70,6 +76,8 @@ export function SettingsTab({
   memoryChats,
   onClearMemory,
   onDeleteChatMemory,
+  onLoadChatMessages,
+  onDeleteChatMessages,
 }: SettingsTabProps) {
   const t = useT();
   const tr = useRichT();
@@ -103,6 +111,12 @@ export function SettingsTab({
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const visibleSelectedIds = selectedChatIds.filter((id) => memoryChats.some((c) => c.chatId === id));
+  const [tavilyKeyInput, setTavilyKeyInput] = useState('');
+  const [expandedChatId, setExpandedChatId] = useState<string | null>(null);
+  const [messagesByChat, setMessagesByChat] = useState<Record<string, ChatMemoryMessage[]>>({});
+  const [messagesLoadingId, setMessagesLoadingId] = useState<string | null>(null);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const [msgBusy, setMsgBusy] = useState(false);
 
   const displayBotName = botName.trim() || config.botName;
 
@@ -209,15 +223,97 @@ export function SettingsTab({
       if (apiKeyInput.trim()) {
         patch.apiKey = apiKeyInput.trim();
       }
+      if (tavilyKeyInput.trim()) {
+        patch.tavilySearchApiKey = tavilyKeyInput.trim();
+      }
       const err = await onSaveConfig(patch);
       if (err) {
         setSaveFeedback({ ok: false, text: err });
       } else {
         setApiKeyInput('');
+        setTavilyKeyInput('');
         setSaveFeedback({ ok: true, text: t('setSaved') });
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleClearTavilyKey = async () => {
+    setSaving(true);
+    try {
+      const err = await onSaveConfig({ clearTavilySearchKey: true });
+      if (err) {
+        setSaveFeedback({ ok: false, text: err });
+      } else {
+        setTavilyKeyInput('');
+        setSaveFeedback({ ok: true, text: t('setSaved') });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const loadChatMessages = async (chatId: string) => {
+    setMessagesLoadingId(chatId);
+    setMemoryFeedback(null);
+    try {
+      const res = await onLoadChatMessages(chatId);
+      if (res.error) {
+        setMemoryFeedback({ ok: false, text: res.error });
+      } else {
+        setMessagesByChat((cur) => ({ ...cur, [chatId]: res.messages }));
+      }
+    } finally {
+      setMessagesLoadingId(null);
+    }
+  };
+
+  const toggleExpanded = async (chatId: string) => {
+    if (expandedChatId === chatId) {
+      setExpandedChatId(null);
+      return;
+    }
+    setExpandedChatId(chatId);
+    setSelectedMsgIds([]);
+    await loadChatMessages(chatId);
+  };
+
+  const toggleMsgSelected = (id: string) => {
+    setSelectedMsgIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  };
+
+  const handleDeleteSelectedMessages = async (chatId: string) => {
+    if (!window.confirm(t('setMsgDeleteConfirm', { count: selectedMsgIds.length }))) return;
+    setMsgBusy(true);
+    setMemoryFeedback(null);
+    try {
+      const err = await onDeleteChatMessages(chatId, selectedMsgIds);
+      if (err) {
+        setMemoryFeedback({ ok: false, text: err });
+        return;
+      }
+      setSelectedMsgIds([]);
+      await loadChatMessages(chatId);
+    } finally {
+      setMsgBusy(false);
+    }
+  };
+
+  const handleDeleteWholeChat = async (chatId: string) => {
+    if (!window.confirm(t('setConfirmBulk', { count: 1 }))) return;
+    setMsgBusy(true);
+    setMemoryFeedback(null);
+    try {
+      const err = await onDeleteChatMemory(chatId);
+      if (err) {
+        setMemoryFeedback({ ok: false, text: err });
+      } else {
+        setExpandedChatId(null);
+        setSelectedMsgIds([]);
+      }
+    } finally {
+      setMsgBusy(false);
     }
   };
 
@@ -270,6 +366,63 @@ export function SettingsTab({
 
   return (
     <form onSubmit={handleSave} className="max-w-4xl mx-auto space-y-6 pb-8">
+      {/* Web Search (Tavily) */}
+      <section className="bg-[#111827] border border-slate-800/80 rounded-2xl p-6 space-y-4">
+        <div>
+          <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+            <Search className="w-4 h-4 text-emerald-400" />
+            <span>{t('setWebSearchTitle')}</span>
+          </h3>
+          <p className="text-sm text-slate-400 mt-1 leading-relaxed">{t('setWebSearchDesc')}</p>
+        </div>
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label htmlFor="cfg-tavily-key" className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-slate-400" />
+              <span>{t('setTavilyLabel')}</span>
+            </label>
+            <div className="flex items-center gap-3">
+              <a
+                href="https://app.tavily.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <span>{t('setTavilyKeyPage')}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              {config.tavilySearchKeySource === 'custom' && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleClearTavilyKey}
+                  className="text-xs text-red-300 hover:text-red-200 cursor-pointer whitespace-nowrap"
+                >
+                  {t('setTavilyClear')}
+                </button>
+              )}
+            </div>
+          </div>
+          <input
+            id="cfg-tavily-key"
+            type="password"
+            autoComplete="off"
+            value={tavilyKeyInput}
+            onChange={(e) => setTavilyKeyInput(e.target.value)}
+            placeholder={
+              config.hasTavilySearchKey
+                ? t('setTavilySaved', {
+                    masked: config.maskedTavilySearchKey,
+                    source:
+                      config.tavilySearchKeySource === 'env' ? t('setSourceEnv') : t('setSourceCustom'),
+                  })
+                : t('setTavilyPh')
+            }
+            className="w-full h-11 px-3.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+      </section>
+
       {/* Universal AI Provider Config */}
       <section className="bg-[#111827] border border-slate-800/80 rounded-2xl p-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
@@ -852,11 +1005,11 @@ export function SettingsTab({
             <div className="divide-y divide-slate-800/80 border border-slate-800/80 rounded-xl bg-[#0B0F17] max-h-72 overflow-y-auto">
               {memoryChats.map((chat) => {
                 const isDeleting = deletingChatId === chat.chatId;
+                const isOpen = expandedChatId === chat.chatId;
+                const chatMessages = messagesByChat[chat.chatId] ?? [];
                 return (
-                  <div
-                    key={chat.chatId}
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                  >
+                  <Fragment key={chat.chatId}>
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                     <input
                       type="checkbox"
                       checked={selectedChatIds.includes(chat.chatId)}
@@ -887,6 +1040,16 @@ export function SettingsTab({
                     </div>
                     <button
                       type="button"
+                      onClick={() => toggleExpanded(chat.chatId)}
+                      aria-expanded={isOpen}
+                      aria-label={isOpen ? t('setMsgsClose') : t('setMsgsOpen')}
+                      title={isOpen ? t('setMsgsClose') : t('setMsgsOpen')}
+                      className="h-8 w-8 rounded-lg border border-slate-700/80 hover:border-slate-600 text-slate-300 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                    >
+                      {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
                       disabled={isDeleting}
                       onClick={async () => {
                         setDeletingChatId(chat.chatId);
@@ -910,6 +1073,66 @@ export function SettingsTab({
                       <span>{t('setDelete')}</span>
                     </button>
                   </div>
+                  {isOpen && (
+                    <div className="px-3.5 pb-3 pt-1 bg-[#0A0E15] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          disabled={selectedMsgIds.length === 0 || msgBusy}
+                          onClick={() => handleDeleteSelectedMessages(chat.chatId)}
+                          className="h-8 px-3 rounded-lg border border-red-500/40 hover:bg-red-500/10 text-red-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('setDeleteSelectedMsgs', { count: selectedMsgIds.length })}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={msgBusy}
+                          onClick={() => handleDeleteWholeChat(chat.chatId)}
+                          className="h-8 px-3 rounded-lg border border-slate-700/80 hover:border-red-500/50 text-slate-300 hover:text-red-300 text-xs font-medium cursor-pointer disabled:opacity-40 transition-colors"
+                        >
+                          {t('setDeleteAllInChat')}
+                        </button>
+                      </div>
+                      {messagesLoadingId === chat.chatId ? (
+                        <div className="text-xs text-slate-400">{t('setMsgsLoading')}</div>
+                      ) : chatMessages.length === 0 ? (
+                        <div className="text-xs text-slate-500">{t('setMsgsEmpty')}</div>
+                      ) : (
+                        <div className="max-h-64 overflow-y-auto space-y-1">
+                          {chatMessages.map((msg) => (
+                            <label
+                              key={msg.id}
+                              className="flex items-start gap-3 rounded-lg px-2.5 py-2 hover:bg-slate-800/40 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedMsgIds.includes(msg.id)}
+                                onChange={() => toggleMsgSelected(msg.id)}
+                                aria-label={t('setMsgSelectAria')}
+                                className="mt-0.5 w-4 h-4 accent-emerald-500 shrink-0 cursor-pointer"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11px] text-slate-400 tabular-nums">
+                                  <span className={msg.role === 'assistant' ? 'text-emerald-300' : 'text-slate-300'}>
+                                    {msg.role === 'assistant'
+                                      ? t('setMsgFromBot')
+                                      : msg.senderName || t('setMsgFromUser')}
+                                  </span>
+                                  <span aria-hidden="true"> · </span>
+                                  <span>{new Date(msg.timestamp).toLocaleString()}</span>
+                                </div>
+                                <div className="text-sm text-slate-200 whitespace-pre-wrap break-words">
+                                  {msg.content}
+                                </div>
+                              </div>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  </Fragment>
                 );
               })}
             </div>

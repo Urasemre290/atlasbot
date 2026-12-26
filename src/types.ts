@@ -60,6 +60,17 @@ export interface SafeAppConfig {
   memoryLimit: number;
   memoryStoreLimit: number;
   personality: AIPersonality;
+  hasTavilySearchKey: boolean;
+  maskedTavilySearchKey: string;
+  tavilySearchKeySource: 'custom' | 'env' | 'none';
+}
+
+export interface ChatMemoryMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  senderName?: string;
+  timestamp: string;
 }
 
 export interface ContactItem {

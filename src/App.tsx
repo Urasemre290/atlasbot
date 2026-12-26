@@ -31,6 +31,7 @@ import type {
   AIProviderId,
   AuditLogEntry,
   ChatMessage,
+  ChatMemoryMessage,
   ContactItem,
   MemoryChatSummary,
   MemoryStats,
@@ -545,6 +546,39 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
     return null;
   };
 
+  const handleLoadChatMessages = async (
+    chatId: string,
+  ): Promise<{ messages: ChatMemoryMessage[]; error?: string }> => {
+    const res = await authFetch(`/api/memory/${encodeURIComponent(chatId)}/messages`);
+    const data = (await res.json().catch(() => ({}))) as {
+      messages?: ChatMemoryMessage[];
+      error?: string;
+    };
+    if (!res.ok) {
+      return { messages: [], error: data.error || t('errLoadMessages') };
+    }
+    return { messages: data.messages ?? [] };
+  };
+
+  const handleDeleteChatMessages = async (chatId: string, ids: string[]): Promise<string | null> => {
+    const res = await authFetch(`/api/memory/${encodeURIComponent(chatId)}/messages/delete`, {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      memoryStats?: MemoryStats;
+      memoryChats?: MemoryChatSummary[];
+      error?: string;
+    };
+    if (!res.ok) {
+      return data.error || t('errDeleteMessages');
+    }
+    if (data.memoryStats) setMemoryStats(data.memoryStats);
+    if (data.memoryChats) setMemoryChats(data.memoryChats);
+    showToast(t('toastMessagesDeleted'));
+    return null;
+  };
+
   const activeNav = NAV_ITEMS.find((i) => i.id === activeTab) || NAV_ITEMS[0];
   const waMeta = WHATSAPP_STATE_META[whatsappStatus.state];
   const waText = t(waMeta.labelKey);
@@ -708,6 +742,8 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
               memoryChats={memoryChats}
               onClearMemory={handleClearMemory}
               onDeleteChatMemory={handleDeleteChatMemory}
+              onLoadChatMessages={handleLoadChatMessages}
+              onDeleteChatMessages={handleDeleteChatMessages}
             />
           ) : (
             <AuditLogTab logs={logs} />

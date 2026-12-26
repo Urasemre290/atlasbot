@@ -39,7 +39,7 @@ Turn automatic replies off in the panel's settings if you do not want this.
 ## Quick start (Node.js)
 
 ```bash
-git clone https://github.com/Urasemre290/atlasbot.git
+git clone https://github.com/YOUR_USERNAME/atlas-bot.git
 cd atlas-bot
 npm install
 npm start
@@ -56,7 +56,7 @@ npm start
 docker compose up -d --build
 ```
 
-Open **http://localhost:3000**. See [DOCKER.md](DOCKER.md) for details ().
+Open **http://localhost:3000**. See [DOCKER.md](DOCKER.md) for details (Turkish).
 
 ## First use
 
@@ -76,7 +76,7 @@ Copy `.env.example` to `.env`. Every field is optional; you can also set API key
 | :--- | :--- |
 | `PORT` | Panel port (default `3000`) |
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` | Provider keys, used when no key is entered in the panel |
-| `BRAVE_SEARCH_API_KEY` | Web search with Brave (DuckDuckGo is used if empty) |
+| `TAVILY_API_KEY` | Web search with Tavily (DuckDuckGo is used if empty) |
 | `OLLAMA_BASE_URL` | Ollama address (default `http://localhost:11434/v1`) |
 
 The settings tab has an option "Do not use server keys" (off by default). When it is on, only the key entered in the panel is used.

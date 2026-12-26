@@ -23,6 +23,8 @@ import {
   appendChatMemory,
   appendLog,
   deleteChatMemory,
+  deleteChatMemoryMessages,
+  getChatMemoryMessages,
   getConfig,
   getContactsWithWhitelist,
   getLogs,
@@ -651,6 +653,9 @@ app.put('/api/config', (req: Request, res: Response) => {
       memoryStoreLimit:
         typeof body.memoryStoreLimit === 'number' ? body.memoryStoreLimit : undefined,
       personality: typeof body.personality === 'string' ? (body.personality as AIPersonality) : undefined,
+      tavilySearchApiKey:
+        typeof body.tavilySearchApiKey === 'string' ? body.tavilySearchApiKey : undefined,
+      clearTavilySearchKey: body.clearTavilySearchKey === true,
     });
     io.to('authenticated').emit('config:updated', updated);
     recordAndEmitLog({
@@ -762,6 +767,54 @@ app.delete('/api/memory/:chatId', (req: Request, res: Response) => {
     });
   }
   res.json({ ok: true, deleted, memoryStats: stats, memoryChats: chats });
+});
+
+// Sohbetteki tek tek mesajları listeler (panelde satıra tıklanınca açılır).
+app.get('/api/memory/:chatId/messages', (req: Request, res: Response) => {
+  const chatId = (req.params.chatId || '').trim();
+  if (!chatId || chatId.length > 160 || !chatId.includes('@')) {
+    res.status(400).json({ error: st('chatIdInvalid') });
+    return;
+  }
+  res.json({ ok: true, messages: getChatMemoryMessages(chatId) });
+});
+
+// Seçili mesajları siler. Kimlikler sunucudaki kayıtla eşleşmezse hiçbir şey silinmez.
+app.post('/api/memory/:chatId/messages/delete', (req: Request, res: Response) => {
+  const chatId = (req.params.chatId || '').trim();
+  if (!chatId || chatId.length > 160 || !chatId.includes('@')) {
+    res.status(400).json({ error: st('chatIdInvalid') });
+    return;
+  }
+  const rawIds = (req.body as { ids?: unknown } | undefined)?.ids;
+  const ids = Array.isArray(rawIds)
+    ? rawIds
+        .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80)
+        .slice(0, 500)
+    : [];
+  if (ids.length === 0) {
+    res.status(400).json({ error: st('memoryMessageIdsInvalid') });
+    return;
+  }
+  const removed = deleteChatMemoryMessages(chatId, ids);
+  const { stats, chats } = emitMemoryUpdated();
+  if (removed > 0) {
+    const cfg = getConfig();
+    recordAndEmitLog({
+      source: 'system',
+      provider: cfg.provider,
+      model: cfg.model,
+      command: L('memoryMessagesDeleted', { count: removed, chatId }),
+      status: 'info',
+    });
+  }
+  res.json({
+    ok: true,
+    removed,
+    messages: getChatMemoryMessages(chatId),
+    memoryStats: stats,
+    memoryChats: chats,
+  });
 });
 
 app.post('/api/memory/clear', (_req: Request, res: Response) => {

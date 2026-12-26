@@ -1295,3 +1295,595 @@ export function t(lang: AppLanguage, key: TranslationKey, vars?: TVars): string 
     name in vars ? String(vars[name]) : match,
   );
 }
+
+// ---------------------------------------------------------------------------
+// Sunucu tarafı metinleri: WhatsApp durumu, AI hataları, web paneli yanıtları ve
+// günlükler. Arayüz dili her istekte x-ui-language başlığıyla veya soket
+// bağlantısında bildirilir (setUiLanguage). Günlük kayıtları düz metin yerine
+// anahtar olarak (LogText) saklanır ve okunurken seçili dile çevrilir.
+// ---------------------------------------------------------------------------
+
+const SERVER_EN = {
+  actionAlreadyResolved: 'This approval card has already been handled.',
+  actionBotPaused: 'The bot is paused, so the message could not be sent.',
+  actionNoLongerAllowed: 'The recipient is no longer on the allowed list. The message was not sent.',
+  actionNotFound: 'Approval card not found.',
+  aiEndpointInvalid: 'Invalid AI endpoint.',
+  aiErrBadBaseUrl: 'The provider address (base URL) looks wrong. For Gemini, try: {geminiUrl}',
+  aiErrGeneric: 'AI error: {msg}',
+  aiErrInvalidKey: 'the API key is invalid or unauthorized',
+  aiErrModelNotFound: 'Model not found. Check the model name.',
+  aiErrNoTools: 'The selected model does not support tool calls.',
+  aiErrNoVision: 'The selected model does not support image analysis.',
+  aiErrQuota: 'Quota or rate limit exceeded. Wait a bit and try again, or check your plan.',
+  aiErrUnreachable: 'Could not reach the provider. Check the connection and base URL.',
+  aiErrWithProvider: '{label}: {text}',
+  aiKeyMissingForProvider: 'No API key for {label}. Get one here: {keyUrl}',
+  aiTestBadFormat:
+    'Connected, but the reply is not in the expected format. If you use Gemini, try this OpenAI-compatible endpoint: {geminiUrl}',
+  aiTestCommand: 'Connection test',
+  aiTestOk: 'Connection successful. The model replied.',
+  botPaused: 'Bot paused.',
+  botPausedDetail: 'No reply was sent because the bot is paused.',
+  botPausedReply: 'I cannot reply right now. Please try again later.',
+  botStarted: 'Bot started.',
+  tavilyError: 'Tavily Search error (HTTP {status}).',
+  chatClearedMessage: 'Chat cleared. You can start a new conversation.',
+  chatIdInvalid: 'Invalid chat ID.',
+  cmdGroup: 'Group',
+  cmdGroupVoice: 'Group (voice message)',
+  cmdPerson: 'Person',
+  cmdPersonVoice: 'Person (voice message)',
+  cmdVoiceTag: ' (voice message)',
+  commandTooLong: 'The command is too long (max 2000 characters).',
+  configSaveFailed: 'Settings could not be saved.',
+  configSaved: 'Settings saved.',
+  contactAddFailed: 'Contact could not be added.',
+  contactInvalid: 'Invalid contact details.',
+  contactsRefreshFailed: 'Contacts could not be refreshed.',
+  dashboardUrlHint: '{label} dashboard address entered. For the API address, use: {apiUrl}',
+  ddgError: 'DuckDuckGo search error (HTTP {status}).',
+  emptyCommand: 'The command cannot be empty.',
+  emptyModelReply: 'The model returned an empty reply.',
+  emptyModelReplyBaseUrl: 'The provider did not return the expected response structure. Check the base URL.',
+  geminiVoiceError: 'Gemini voice error ({status}): {body}',
+  httpsRequired: 'HTTPS is required for this provider.',
+  imageGenError: 'Image could not be generated: {msg}',
+  imageMsgTag: '[Image]',
+  invalidBaseUrl: 'Invalid base URL.',
+  invalidDataPath: 'Invalid data folder path.',
+  invalidEndpoint: 'Invalid endpoint.',
+  ipBlocked: 'Access to this IP address is blocked.',
+  localNeedsPermit: 'Connecting to a local address requires explicit permission.',
+  logCmdLine: '{origin}{kind}: {text}',
+  logMediaSuffix: ' {tag}',
+  mediaDownloadFailed: 'Media could not be downloaded.',
+  mediaTooLarge: 'Media is too large (max {limit} MB).',
+  memoryAllCleared: 'All chat memory has been cleared.',
+  memoryDeleted: 'Chat memory deleted ({chatId}).',
+  messageSendFailed: 'The message could not be sent.',
+  missingKeyReply: 'The AI service is not ready right now ({label}). Please try again later.',
+  noActiveKeyForProvider: 'No active API key for {label}. Add one in the Settings tab.',
+  noApiKeyCommand: '{bot}: {text}',
+  noApiKeyDetail: 'No API key is set, so no reply was sent.',
+  noModelSelected: 'No model selected.',
+  onlyHttp: 'Only http or https addresses are accepted.',
+  privateNetwork: 'Private network addresses cannot be used.',
+  providerCustom: 'Custom provider',
+  providerOllama: 'Ollama (local)',
+  recipientNotAllowed: 'The recipient is not on the allowed list.',
+  replyCardReady:
+    'I prepared the message draft. Review it on the approval card and send it from there; nothing is sent without your approval.',
+  replyFallbackDone: 'Done.',
+  replyToolLimit: 'That request needed too many steps. Please try a shorter request.',
+  serverError: 'A server error occurred.',
+  traceCardReady: 'approval card ready',
+  traceError: 'error: {error}',
+  traceMatches: '{n} matches',
+  traceMissingParams: 'missing parameters',
+  traceResults: '{n} results ({provider})',
+  traceWhitelistBlock: 'not on the allowed list',
+  videoMsgTag: '[Video]',
+  videoNeedsGemini: 'Video analysis is only supported with the Gemini provider.',
+  voiceEmpty: 'The voice recording is empty.',
+  voiceMsgTag: '[Voice message]',
+  voiceSkippedCommand: '{prefix}',
+  voiceSkippedDetail: '{label} does not support voice transcription; the audio was skipped.',
+  voiceTooLarge: 'The voice recording is too large.',
+  voiceTranscribeFailed: '{prefix} · transcription failed',
+  voiceUnsupported: '{label} does not support voice transcription.',
+  waBotPausedEvent: 'Bot paused (the WhatsApp connection stays open).',
+  waCodePart: ' (code {code})',
+  waConnected: 'WhatsApp connected: {name}',
+  waCooldown: 'Wait {sec} seconds between messages.',
+  waDefaultName: 'WhatsApp user',
+  waDisconnected: 'WhatsApp connection closed{code}: {msg}',
+  waInvalidRecipient: 'The recipient number is invalid.',
+  waLoggedOutByPhone:
+    'The session was logged out from the phone. To reconnect, use the QR code or a phone number.',
+  waLoggedOutEvent: 'WhatsApp session logged out.',
+  waNotActive: 'WhatsApp is not connected; the message could not be sent.',
+  waPairingCodeCreated: 'Phone pairing code created.',
+  waPairingFailed: 'Could not get a pairing code: {msg}',
+  waPhoneInvalid: 'Invalid phone number.',
+  waQrCreated: 'New QR code created.',
+  waQrImageFailed: 'QR image could not be created: {msg}',
+  waReconnecting: 'Reconnecting (attempt {n})…',
+  waRetryHint: 'Try again in a few minutes.',
+  waSelfSender: 'Me',
+  waSessionReset: 'WhatsApp session reset.',
+  waStartFailed: 'WhatsApp could not be started: {msg}',
+  waUnknownChat: 'Unknown chat',
+  waUserFallback: 'User',
+  webSearchEmpty: 'The search query is empty.',
+  webSearchFailed: 'Web search failed.',
+  webSearchNoResults:
+    'The search returned no readable results (the provider may have blocked the request). Try a different query.',
+  welcomeMessage:
+    'Hello! How can I help you? I can answer questions and search the web for current information.',
+  whitelistBlockedCommand: '{bot}: {text}',
+  whitelistBlockedDetail:
+    'Allowed Contacts mode is on and this sender is not on the list, so no reply was sent.',
+  memoryMessageIdsInvalid: 'Invalid message selection.',
+  memoryMessagesDeleted: '{count} messages deleted from chat memory ({chatId}).',
+  legacyText: '{text}',
+};
+
+export type ServerKey = keyof typeof SERVER_EN;
+
+export type LogVars = Record<string, string | number | LogText>;
+
+export interface LogText {
+  key: ServerKey;
+  vars?: LogVars;
+}
+
+const SERVER_TEXT: Record<AppLanguage, Record<ServerKey, string>> = {
+  en: SERVER_EN,
+  de: {
+    actionAlreadyResolved: 'Diese Freigabekarte wurde bereits bearbeitet.',
+    actionBotPaused: 'Der Bot ist pausiert, daher konnte die Nachricht nicht gesendet werden.',
+    actionNoLongerAllowed:
+      'Der Empfänger steht nicht mehr auf der Liste der erlaubten Kontakte. Die Nachricht wurde nicht gesendet.',
+    actionNotFound: 'Freigabekarte nicht gefunden.',
+    aiEndpointInvalid: 'Ungültiger KI-Endpunkt.',
+    aiErrBadBaseUrl: 'Die Anbieter-Adresse (Base URL) scheint falsch zu sein. Für Gemini versuchen Sie: {geminiUrl}',
+    aiErrGeneric: 'KI-Fehler: {msg}',
+    aiErrInvalidKey: 'der API-Schlüssel ist ungültig oder nicht autorisiert',
+    aiErrModelNotFound: 'Modell nicht gefunden. Prüfen Sie den Modellnamen.',
+    aiErrNoTools: 'Das gewählte Modell unterstützt keine Tool-Aufrufe.',
+    aiErrNoVision: 'Das gewählte Modell unterstützt keine Bildanalyse.',
+    aiErrQuota:
+      'Kontingent oder Ratenlimit überschritten. Warten Sie kurz und versuchen Sie es erneut oder prüfen Sie Ihren Tarif.',
+    aiErrUnreachable: 'Der Anbieter ist nicht erreichbar. Prüfen Sie die Verbindung und die Base URL.',
+    aiErrWithProvider: '{label}: {text}',
+    aiKeyMissingForProvider: 'Kein API-Schlüssel für {label}. Hier erhalten Sie einen: {keyUrl}',
+    aiTestBadFormat:
+      'Verbunden, aber die Antwort hat nicht das erwartete Format. Bei Gemini versuchen Sie diesen OpenAI-kompatiblen Endpunkt: {geminiUrl}',
+    aiTestCommand: 'Verbindungstest',
+    aiTestOk: 'Verbindung erfolgreich. Das Modell hat geantwortet.',
+    botPaused: 'Bot pausiert.',
+    botPausedDetail: 'Keine Antwort gesendet, weil der Bot pausiert ist.',
+    botPausedReply: 'Ich kann gerade nicht antworten. Bitte versuchen Sie es später erneut.',
+    botStarted: 'Bot gestartet.',
+    tavilyError: 'Tavily-Suchfehler (HTTP {status}).',
+    chatClearedMessage: 'Chat geleert. Sie können ein neues Gespräch beginnen.',
+    chatIdInvalid: 'Ungültige Chat-ID.',
+    cmdGroup: 'Gruppe',
+    cmdGroupVoice: 'Gruppe (Sprachnachricht)',
+    cmdPerson: 'Person',
+    cmdPersonVoice: 'Person (Sprachnachricht)',
+    cmdVoiceTag: ' (Sprachnachricht)',
+    commandTooLong: 'Der Befehl ist zu lang (maximal 2000 Zeichen).',
+    configSaveFailed: 'Einstellungen konnten nicht gespeichert werden.',
+    configSaved: 'Einstellungen gespeichert.',
+    contactAddFailed: 'Kontakt konnte nicht hinzugefügt werden.',
+    contactInvalid: 'Ungültige Kontaktdaten.',
+    contactsRefreshFailed: 'Kontakte konnten nicht aktualisiert werden.',
+    dashboardUrlHint: 'Dashboard-Adresse für {label} eingegeben. Für die API-Adresse verwenden Sie: {apiUrl}',
+    ddgError: 'DuckDuckGo-Suchfehler (HTTP {status}).',
+    emptyCommand: 'Der Befehl darf nicht leer sein.',
+    emptyModelReply: 'Das Modell hat eine leere Antwort geliefert.',
+    emptyModelReplyBaseUrl:
+      'Der Anbieter hat nicht die erwartete Antwortstruktur geliefert. Prüfen Sie die Base URL.',
+    geminiVoiceError: 'Gemini-Sprachfehler ({status}): {body}',
+    httpsRequired: 'Für diesen Anbieter ist HTTPS erforderlich.',
+    imageGenError: 'Bild konnte nicht erzeugt werden: {msg}',
+    imageMsgTag: '[Bild]',
+    invalidBaseUrl: 'Ungültige Base URL.',
+    invalidDataPath: 'Ungültiger Pfad zum Datenordner.',
+    invalidEndpoint: 'Ungültiger Endpunkt.',
+    ipBlocked: 'Zugriff auf diese IP-Adresse ist blockiert.',
+    localNeedsPermit: 'Die Verbindung zu einer lokalen Adresse erfordert eine ausdrückliche Erlaubnis.',
+    logCmdLine: '{origin}{kind}: {text}',
+    logMediaSuffix: ' {tag}',
+    mediaDownloadFailed: 'Medien konnten nicht heruntergeladen werden.',
+    mediaTooLarge: 'Die Datei ist zu groß (maximal {limit} MB).',
+    memoryAllCleared: 'Der gesamte Chatverlauf wurde gelöscht.',
+    memoryDeleted: 'Chatverlauf gelöscht ({chatId}).',
+    messageSendFailed: 'Die Nachricht konnte nicht gesendet werden.',
+    missingKeyReply: 'Der KI-Dienst ist gerade nicht bereit ({label}). Bitte versuchen Sie es später erneut.',
+    noActiveKeyForProvider:
+      'Kein aktiver API-Schlüssel für {label}. Fügen Sie einen im Tab „Einstellungen“ hinzu.',
+    noApiKeyCommand: '{bot}: {text}',
+    noApiKeyDetail: 'Kein API-Schlüssel hinterlegt, daher wurde nicht geantwortet.',
+    noModelSelected: 'Kein Modell ausgewählt.',
+    onlyHttp: 'Es werden nur http- oder https-Adressen akzeptiert.',
+    privateNetwork: 'Adressen aus privaten Netzwerken können nicht verwendet werden.',
+    providerCustom: 'Benutzerdefinierter Anbieter',
+    providerOllama: 'Ollama (lokal)',
+    recipientNotAllowed: 'Der Empfänger steht nicht auf der Liste der erlaubten Kontakte.',
+    replyCardReady:
+      'Ich habe den Nachrichtenentwurf vorbereitet. Prüfen Sie ihn auf der Freigabekarte und senden Sie ihn von dort; ohne Ihre Freigabe wird nichts gesendet.',
+    replyFallbackDone: 'Erledigt.',
+    replyToolLimit: 'Diese Anfrage hat zu viele Schritte benötigt. Bitte formulieren Sie sie kürzer.',
+    serverError: 'Ein Serverfehler ist aufgetreten.',
+    traceCardReady: 'Freigabekarte bereit',
+    traceError: 'Fehler: {error}',
+    traceMatches: '{n} Treffer',
+    traceMissingParams: 'fehlende Parameter',
+    traceResults: '{n} Ergebnisse ({provider})',
+    traceWhitelistBlock: 'nicht auf der Liste der erlaubten Kontakte',
+    videoMsgTag: '[Video]',
+    videoNeedsGemini: 'Videoanalyse wird nur beim Anbieter Gemini unterstützt.',
+    voiceEmpty: 'Die Sprachaufnahme ist leer.',
+    voiceMsgTag: '[Sprachnachricht]',
+    voiceSkippedCommand: '{prefix}',
+    voiceSkippedDetail: '{label} unterstützt keine Sprachtranskription; die Audiodatei wurde übersprungen.',
+    voiceTooLarge: 'Die Sprachaufnahme ist zu groß.',
+    voiceTranscribeFailed: '{prefix} · Transkription fehlgeschlagen',
+    voiceUnsupported: '{label} unterstützt keine Sprachtranskription.',
+    waBotPausedEvent: 'Bot pausiert (WhatsApp-Verbindung bleibt aktiv).',
+    waCodePart: ' (Code {code})',
+    waConnected: 'WhatsApp verbunden: {name}',
+    waCooldown: 'Bitte warten Sie {sec} Sekunden zwischen den Nachrichten.',
+    waDefaultName: 'WhatsApp-Nutzer',
+    waDisconnected: 'WhatsApp-Verbindung geschlossen{code}: {msg}',
+    waInvalidRecipient: 'Die Empfängernummer ist ungültig.',
+    waLoggedOutByPhone:
+      'Die Sitzung wurde am Telefon abgemeldet. Zum erneuten Verbinden QR-Code oder Telefonnummer verwenden.',
+    waLoggedOutEvent: 'WhatsApp-Sitzung abgemeldet.',
+    waNotActive: 'WhatsApp ist nicht verbunden; die Nachricht konnte nicht gesendet werden.',
+    waPairingCodeCreated: 'Kopplungscode für die Telefonnummer erstellt.',
+    waPairingFailed: 'Kopplungscode konnte nicht abgerufen werden: {msg}',
+    waPhoneInvalid: 'Ungültige Telefonnummer.',
+    waQrCreated: 'Neuer QR-Code erstellt.',
+    waQrImageFailed: 'QR-Bild konnte nicht erstellt werden: {msg}',
+    waReconnecting: 'Verbindung wird wiederhergestellt (Versuch {n})…',
+    waRetryHint: 'Versuchen Sie es in einigen Minuten erneut.',
+    waSelfSender: 'Ich',
+    waSessionReset: 'WhatsApp-Sitzung zurückgesetzt.',
+    waStartFailed: 'WhatsApp konnte nicht gestartet werden: {msg}',
+    waUnknownChat: 'Unbekannter Chat',
+    waUserFallback: 'Nutzer',
+    webSearchEmpty: 'Die Suchanfrage ist leer.',
+    webSearchFailed: 'Die Websuche ist fehlgeschlagen.',
+    webSearchNoResults:
+      'Die Suche lieferte keine verwertbaren Ergebnisse (der Anbieter hat die Anfrage möglicherweise blockiert). Versuchen Sie eine andere Formulierung.',
+    welcomeMessage:
+      'Hallo! Wie kann ich helfen? Ich beantworte Fragen und kann im Web nach aktuellen Informationen suchen.',
+    whitelistBlockedCommand: '{bot}: {text}',
+    whitelistBlockedDetail:
+      'Modus „Erlaubte Kontakte“ ist aktiv und dieser Absender steht nicht auf der Liste, daher wurde nicht geantwortet.',
+    memoryMessageIdsInvalid: 'Ungültige Nachrichtenauswahl.',
+    memoryMessagesDeleted: '{count} Nachrichten aus dem Chatverlauf gelöscht ({chatId}).',
+    legacyText: '{text}',
+  },
+  ru: {
+    actionAlreadyResolved: 'Эта карточка подтверждения уже обработана.',
+    actionBotPaused: 'Бот приостановлен, поэтому сообщение не было отправлено.',
+    actionNoLongerAllowed: 'Получателя больше нет в списке разрешённых. Сообщение не отправлено.',
+    actionNotFound: 'Карточка подтверждения не найдена.',
+    aiEndpointInvalid: 'Недопустимый адрес AI-сервиса.',
+    aiErrBadBaseUrl: 'Адрес провайдера (base URL) выглядит неверным. Для Gemini попробуйте: {geminiUrl}',
+    aiErrGeneric: 'Ошибка AI: {msg}',
+    aiErrInvalidKey: 'API-ключ недействителен или не авторизован',
+    aiErrModelNotFound: 'Модель не найдена. Проверьте название модели.',
+    aiErrNoTools: 'Выбранная модель не поддерживает вызов инструментов.',
+    aiErrNoVision: 'Выбранная модель не поддерживает анализ изображений.',
+    aiErrQuota:
+      'Превышена квота или лимит запросов. Подождите и повторите попытку или проверьте тариф.',
+    aiErrUnreachable: 'Не удалось подключиться к провайдеру. Проверьте соединение и base URL.',
+    aiErrWithProvider: '{label}: {text}',
+    aiKeyMissingForProvider: 'Нет API-ключа для {label}. Получить его можно здесь: {keyUrl}',
+    aiTestBadFormat:
+      'Соединение установлено, но ответ не в ожидаемом формате. Для Gemini попробуйте этот совместимый с OpenAI адрес: {geminiUrl}',
+    aiTestCommand: 'Проверка соединения',
+    aiTestOk: 'Соединение успешно. Модель ответила.',
+    botPaused: 'Бот приостановлен.',
+    botPausedDetail: 'Ответ не отправлен, так как бот приостановлен.',
+    botPausedReply: 'Сейчас я не могу ответить. Пожалуйста, попробуйте позже.',
+    botStarted: 'Бот запущен.',
+    tavilyError: 'Ошибка Tavily Search (HTTP {status}).',
+    chatClearedMessage: 'Чат очищен. Можно начать новый разговор.',
+    chatIdInvalid: 'Недопустимый идентификатор чата.',
+    cmdGroup: 'Группа',
+    cmdGroupVoice: 'Группа (голосовое сообщение)',
+    cmdPerson: 'Контакт',
+    cmdPersonVoice: 'Контакт (голосовое сообщение)',
+    cmdVoiceTag: ' (голосовое сообщение)',
+    commandTooLong: 'Команда слишком длинная (не более 2000 символов).',
+    configSaveFailed: 'Не удалось сохранить настройки.',
+    configSaved: 'Настройки сохранены.',
+    contactAddFailed: 'Не удалось добавить контакт.',
+    contactInvalid: 'Недопустимые данные контакта.',
+    contactsRefreshFailed: 'Не удалось обновить контакты.',
+    dashboardUrlHint: 'Введён адрес панели {label}. Для адреса API используйте: {apiUrl}',
+    ddgError: 'Ошибка поиска DuckDuckGo (HTTP {status}).',
+    emptyCommand: 'Команда не может быть пустой.',
+    emptyModelReply: 'Модель вернула пустой ответ.',
+    emptyModelReplyBaseUrl: 'Провайдер вернул неожиданную структуру ответа. Проверьте base URL.',
+    geminiVoiceError: 'Ошибка голосового сервиса Gemini ({status}): {body}',
+    httpsRequired: 'Для этого провайдера требуется HTTPS.',
+    imageGenError: 'Не удалось создать изображение: {msg}',
+    imageMsgTag: '[Изображение]',
+    invalidBaseUrl: 'Недопустимый base URL.',
+    invalidDataPath: 'Недопустимый путь к папке данных.',
+    invalidEndpoint: 'Недопустимый адрес.',
+    ipBlocked: 'Доступ к этому IP-адресу заблокирован.',
+    localNeedsPermit: 'Для подключения к локальному адресу нужно явное разрешение.',
+    logCmdLine: '{origin}{kind}: {text}',
+    logMediaSuffix: ' {tag}',
+    mediaDownloadFailed: 'Не удалось загрузить медиафайл.',
+    mediaTooLarge: 'Медиафайл слишком большой (не более {limit} МБ).',
+    memoryAllCleared: 'Вся история чатов очищена.',
+    memoryDeleted: 'История чата удалена ({chatId}).',
+    messageSendFailed: 'Не удалось отправить сообщение.',
+    missingKeyReply: 'Сервис ИИ сейчас недоступен ({label}). Пожалуйста, попробуйте позже.',
+    noActiveKeyForProvider: 'Нет активного API-ключа для {label}. Добавьте его на вкладке «Настройки».',
+    noApiKeyCommand: '{bot}: {text}',
+    noApiKeyDetail: 'API-ключ не задан, поэтому ответ не отправлен.',
+    noModelSelected: 'Модель не выбрана.',
+    onlyHttp: 'Принимаются только адреса http и https.',
+    privateNetwork: 'Адреса частных сетей использовать нельзя.',
+    providerCustom: 'Пользовательский провайдер',
+    providerOllama: 'Ollama (локально)',
+    recipientNotAllowed: 'Получателя нет в списке разрешённых.',
+    replyCardReady:
+      'Я подготовил черновик сообщения. Проверьте его на карточке подтверждения и отправьте оттуда; без вашего подтверждения ничего не отправляется.',
+    replyFallbackDone: 'Готово.',
+    replyToolLimit: 'Запрос потребовал слишком много шагов. Попробуйте сформулировать его короче.',
+    serverError: 'Произошла ошибка сервера.',
+    traceCardReady: 'карточка подтверждения готова',
+    traceError: 'ошибка: {error}',
+    traceMatches: 'совпадений: {n}',
+    traceMissingParams: 'не хватает параметров',
+    traceResults: 'результатов: {n} ({provider})',
+    traceWhitelistBlock: 'нет в списке разрешённых',
+    videoMsgTag: '[Видео]',
+    videoNeedsGemini: 'Анализ видео поддерживается только у провайдера Gemini.',
+    voiceEmpty: 'Голосовая запись пустая.',
+    voiceMsgTag: '[Голосовое сообщение]',
+    voiceSkippedCommand: '{prefix}',
+    voiceSkippedDetail: '{label} не поддерживает расшифровку голоса; аудио пропущено.',
+    voiceTooLarge: 'Голосовая запись слишком большая.',
+    voiceTranscribeFailed: '{prefix} · не удалось расшифровать',
+    voiceUnsupported: '{label} не поддерживает расшифровку голоса.',
+    waBotPausedEvent: 'Бот приостановлен (подключение WhatsApp сохранено).',
+    waCodePart: ' (код {code})',
+    waConnected: 'WhatsApp подключён: {name}',
+    waCooldown: 'Подождите {sec} с, прежде чем отправить следующее сообщение.',
+    waDefaultName: 'Пользователь WhatsApp',
+    waDisconnected: 'Подключение к WhatsApp закрыто{code}: {msg}',
+    waInvalidRecipient: 'Неверный номер получателя.',
+    waLoggedOutByPhone:
+      'Сеанс завершён с телефона. Чтобы подключиться снова, используйте QR-код или номер телефона.',
+    waLoggedOutEvent: 'Сеанс WhatsApp завершён.',
+    waNotActive: 'WhatsApp не подключён; сообщение не отправлено.',
+    waPairingCodeCreated: 'Код сопряжения по номеру телефона создан.',
+    waPairingFailed: 'Не удалось получить код сопряжения: {msg}',
+    waPhoneInvalid: 'Неверный номер телефона.',
+    waQrCreated: 'Создан новый QR-код.',
+    waQrImageFailed: 'Не удалось создать изображение QR-кода: {msg}',
+    waReconnecting: 'Переподключение (попытка {n})…',
+    waRetryHint: 'Повторите попытку через несколько минут.',
+    waSelfSender: 'Я',
+    waSessionReset: 'Сеанс WhatsApp сброшен.',
+    waStartFailed: 'Не удалось запустить WhatsApp: {msg}',
+    waUnknownChat: 'Неизвестный чат',
+    waUserFallback: 'Пользователь',
+    webSearchEmpty: 'Поисковый запрос пуст.',
+    webSearchFailed: 'Веб-поиск завершился с ошибкой.',
+    webSearchNoResults:
+      'Поиск не вернул читаемых результатов (провайдер мог заблокировать запрос). Попробуйте другую формулировку.',
+    welcomeMessage:
+      'Здравствуйте! Чем могу помочь? Я отвечаю на вопросы и могу искать актуальную информацию в интернете.',
+    whitelistBlockedCommand: '{bot}: {text}',
+    whitelistBlockedDetail:
+      'Включён режим «Разрешённые контакты», и этого отправителя нет в списке, поэтому ответ не отправлен.',
+    memoryMessageIdsInvalid: 'Недопустимый выбор сообщений.',
+    memoryMessagesDeleted: 'Удалено сообщений из памяти чата: {count} ({chatId}).',
+    legacyText: '{text}',
+  },
+  tr: {
+    actionAlreadyResolved: 'Bu onay kartı zaten işlendi.',
+    actionBotPaused: 'Bot duraklatıldığı için mesaj gönderilemedi.',
+    actionNoLongerAllowed: 'Alıcı artık izinli kişiler listesinde değil. Mesaj gönderilmedi.',
+    actionNotFound: 'Onay kartı bulunamadı.',
+    aiEndpointInvalid: 'Geçersiz AI uç noktası.',
+    aiErrBadBaseUrl: 'Sağlayıcı adresi (base URL) hatalı görünüyor. Gemini için şunu deneyin: {geminiUrl}',
+    aiErrGeneric: 'Yapay zeka hatası: {msg}',
+    aiErrInvalidKey: 'API anahtarı geçersiz veya yetkisiz',
+    aiErrModelNotFound: 'Model bulunamadı. Model adını kontrol edin.',
+    aiErrNoTools: 'Seçili model araç (tool) çağrısını desteklemiyor.',
+    aiErrNoVision: 'Seçili model görsel analizini desteklemiyor.',
+    aiErrQuota:
+      'Kota veya hız limiti aşıldı. Biraz bekleyip tekrar deneyin ya da planınızı kontrol edin.',
+    aiErrUnreachable: "Sağlayıcıya ulaşılamadı. Bağlantıyı ve base URL'yi kontrol edin.",
+    aiErrWithProvider: '{label}: {text}',
+    aiKeyMissingForProvider: '{label} için API anahtarı yok. Anahtar almak için: {keyUrl}',
+    aiTestBadFormat:
+      'Bağlantı kuruldu ama yanıt beklenen biçimde değil. Gemini kullanıyorsanız OpenAI uyumlu uç nokta olarak şunu deneyin: {geminiUrl}',
+    aiTestCommand: 'Bağlantı testi',
+    aiTestOk: 'Bağlantı başarılı. Model yanıt verdi.',
+    botPaused: 'Bot duraklatıldı.',
+    botPausedDetail: 'Bot duraklatıldığı için yanıt verilmedi.',
+    botPausedReply: 'Şu an yanıt veremiyorum. Lütfen daha sonra tekrar deneyin.',
+    botStarted: 'Bot başlatıldı.',
+    tavilyError: 'Tavily Search hatası (HTTP {status}).',
+    chatClearedMessage: 'Sohbet temizlendi. Yeni bir konuşma başlatabilirsiniz.',
+    chatIdInvalid: 'Geçersiz sohbet kimliği.',
+    cmdGroup: 'Grup',
+    cmdGroupVoice: 'Grup (sesli mesaj)',
+    cmdPerson: 'Kişi',
+    cmdPersonVoice: 'Kişi (sesli mesaj)',
+    cmdVoiceTag: ' (sesli mesaj)',
+    commandTooLong: 'Komut çok uzun (en fazla 2000 karakter).',
+    configSaveFailed: 'Ayarlar kaydedilemedi.',
+    configSaved: 'Ayarlar kaydedildi.',
+    contactAddFailed: 'Kişi eklenemedi.',
+    contactInvalid: 'Geçersiz kişi bilgisi.',
+    contactsRefreshFailed: 'Rehber yenilenemedi.',
+    dashboardUrlHint: '{label} panel adresi girildi. API adresi için şunu kullanın: {apiUrl}',
+    ddgError: 'DuckDuckGo arama hatası (HTTP {status}).',
+    emptyCommand: 'Komut boş olamaz.',
+    emptyModelReply: 'Model boş yanıt döndürdü.',
+    emptyModelReplyBaseUrl: "Sağlayıcı beklenen yanıt yapısını döndürmedi. Base URL'yi kontrol edin.",
+    geminiVoiceError: 'Gemini ses hatası ({status}): {body}',
+    httpsRequired: 'Bu sağlayıcı için HTTPS zorunlu.',
+    imageGenError: 'Görsel üretilemedi: {msg}',
+    imageMsgTag: '[Görsel]',
+    invalidBaseUrl: 'Geçersiz base URL.',
+    invalidDataPath: 'Geçersiz veri klasörü yolu.',
+    invalidEndpoint: 'Geçersiz uç nokta.',
+    ipBlocked: 'Bu IP adresine erişim engellendi.',
+    localNeedsPermit: 'Yerel bir adrese bağlanmak için açık izin gerekir.',
+    logCmdLine: '{origin}{kind}: {text}',
+    logMediaSuffix: ' {tag}',
+    mediaDownloadFailed: 'Medya indirilemedi.',
+    mediaTooLarge: 'Medya çok büyük (en fazla {limit} MB).',
+    memoryAllCleared: 'Tüm sohbet hafızası temizlendi.',
+    memoryDeleted: 'Sohbet hafızası silindi ({chatId}).',
+    messageSendFailed: 'Mesaj gönderilemedi.',
+    missingKeyReply: 'Yapay zeka servisi şu an hazır değil ({label}). Lütfen daha sonra tekrar deneyin.',
+    noActiveKeyForProvider: '{label} için etkin bir API anahtarı yok. Paneldeki Ayarlar sekmesinden ekleyin.',
+    noApiKeyCommand: '{bot}: {text}',
+    noApiKeyDetail: 'API anahtarı ayarlı değil; yanıt verilmedi.',
+    noModelSelected: 'Model seçilmedi.',
+    onlyHttp: 'Yalnızca http veya https adresleri kabul edilir.',
+    privateNetwork: 'Özel ağ adreslerine bağlanılamaz.',
+    providerCustom: 'Özel sağlayıcı',
+    providerOllama: 'Ollama (yerel)',
+    recipientNotAllowed: 'Alıcı izinli kişiler listesinde değil.',
+    replyCardReady:
+      'Mesaj taslağını hazırladım. Onay kartından kontrol edip gönderebilirsiniz; onaylamadan hiçbir mesaj gönderilmez.',
+    replyFallbackDone: 'İşlem tamamlandı.',
+    replyToolLimit: 'Bu istek çok fazla adım gerektirdi; lütfen isteğinizi daha kısa tekrar edin.',
+    serverError: 'Sunucu hatası oluştu.',
+    traceCardReady: 'onay kartı hazır',
+    traceError: 'hata: {error}',
+    traceMatches: '{n} eşleşme',
+    traceMissingParams: 'eksik parametre',
+    traceResults: '{n} sonuç ({provider})',
+    traceWhitelistBlock: 'izinli kişiler listesinde değil',
+    videoMsgTag: '[Video]',
+    videoNeedsGemini: 'Video analizi yalnızca Gemini sağlayıcısında desteklenir.',
+    voiceEmpty: 'Ses kaydı boş.',
+    voiceMsgTag: '[Sesli mesaj]',
+    voiceSkippedCommand: '{prefix}',
+    voiceSkippedDetail: '{label} sesli mesajı çözümlemeyi desteklemiyor; ses atlandı.',
+    voiceTooLarge: 'Ses kaydı çok büyük.',
+    voiceTranscribeFailed: '{prefix} · ses çözümlenemedi',
+    voiceUnsupported: '{label} sesli mesaj çözümlemeyi desteklemiyor.',
+    waBotPausedEvent: 'Bot duraklatıldı (WhatsApp bağlantısı açık kalır).',
+    waCodePart: ' (kod {code})',
+    waConnected: 'WhatsApp bağlandı: {name}',
+    waCooldown: 'Ardışık mesajlar için {sec} saniye bekleyin.',
+    waDefaultName: 'WhatsApp kullanıcısı',
+    waDisconnected: 'WhatsApp bağlantısı kesildi{code}: {msg}',
+    waInvalidRecipient: 'Alıcı numarası geçersiz.',
+    waLoggedOutByPhone:
+      'Oturum telefondan kapatıldı. Yeniden bağlanmak için QR kodu veya telefon numarası ile bağlanın.',
+    waLoggedOutEvent: 'WhatsApp oturumu kapatıldı.',
+    waNotActive: 'WhatsApp bağlı değil; mesaj gönderilemedi.',
+    waPairingCodeCreated: 'Telefon numarası eşleştirme kodu oluşturuldu.',
+    waPairingFailed: 'Eşleştirme kodu alınamadı: {msg}',
+    waPhoneInvalid: 'Geçersiz telefon numarası.',
+    waQrCreated: 'Yeni QR kodu oluşturuldu.',
+    waQrImageFailed: 'QR görseli oluşturulamadı: {msg}',
+    waReconnecting: 'Yeniden bağlanılıyor (deneme {n})…',
+    waRetryHint: 'Birkaç dakika sonra tekrar deneyin.',
+    waSelfSender: 'Ben',
+    waSessionReset: 'WhatsApp oturumu sıfırlandı.',
+    waStartFailed: 'WhatsApp başlatılamadı: {msg}',
+    waUnknownChat: 'Bilinmeyen sohbet',
+    waUserFallback: 'Kullanıcı',
+    webSearchEmpty: 'Arama sorgusu boş.',
+    webSearchFailed: 'Web araması başarısız oldu.',
+    webSearchNoResults:
+      'Arama okunabilir sonuç döndürmedi (sağlayıcı isteği engellemiş olabilir). Farklı bir sorgu deneyin.',
+    welcomeMessage:
+      "Merhaba! Size nasıl yardımcı olabilirim? Sorularınızı yanıtlayabilir, güncel bilgi için web'de arama yapabilirim.",
+    whitelistBlockedCommand: '{bot}: {text}',
+    whitelistBlockedDetail:
+      'İzinli Kişiler modu açık ve bu gönderen listede olmadığı için yanıt verilmedi.',
+    memoryMessageIdsInvalid: 'Geçersiz mesaj seçimi.',
+    memoryMessagesDeleted: 'Sohbet hafızasından {count} mesaj silindi ({chatId}).',
+    legacyText: '{text}',
+  },
+};
+
+// Etkin sunucu dili. Başlangıçta Türkçe; arayüz dili bildirildikçe değişir.
+let activeLanguage: AppLanguage = 'tr';
+const languageListeners: Array<() => void> = [];
+
+export function setUiLanguage(value: unknown): void {
+  const next = normalizeLanguage(value);
+  if (!next || next === activeLanguage) return;
+  activeLanguage = next;
+  for (const listener of languageListeners) listener();
+}
+
+export function onUiLanguageChange(listener: () => void): void {
+  languageListeners.push(listener);
+}
+
+function lookupTemplate(key: string): string {
+  const table = SERVER_TEXT[activeLanguage] as Record<string, string | undefined>;
+  const fallback = SERVER_EN as Record<string, string | undefined>;
+  return table[key] ?? fallback[key] ?? key;
+}
+
+function fillTemplate(template: string, vars: LogVars | undefined): string {
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (match, name: string) => {
+    if (!(name in vars)) return match;
+    const value = vars[name];
+    return typeof value === 'object' ? (resolveLogText(value) ?? '') : String(value);
+  });
+}
+
+// Anahtarlı (LogText) veya düz metin bir değeri seçili dilde metne çevirir.
+export function resolveLogText(value: LogText | string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'string') return value;
+  return fillTemplate(lookupTemplate(value.key), value.vars);
+}
+
+// Seçili dilde, değişken yerleştirilmiş sistem metni döndürür.
+export function st(key: ServerKey, vars?: Record<string, string | number>): string {
+  return fillTemplate(lookupTemplate(key), vars);
+}
+
+// Günlüklere yazılacak, sonradan dile göre çevrilebilen metin anahtarı.
+export function L(key: ServerKey, vars?: LogVars): LogText {
+  return vars ? { key, vars } : { key };
+}
+
+// Önceki sürümlerde düz metin olarak saklanmış günlük kayıtları için.
+export function recoverLegacyLogText(text: string): LogText {
+  return { key: 'legacyText', vars: { text } };
+}
+
+// Kullanıcıya gösterilebilir hata. Mesaj seçili dilde üretilir; code ile eşlenebilir.
+export class AppError extends Error {
+  readonly code: ServerKey;
+  readonly vars?: Record<string, string | number>;
+
+  constructor(code: ServerKey, vars?: Record<string, string | number>) {
+    super(st(code, vars));
+    this.name = 'AppError';
+    this.code = code;
+    this.vars = vars;
+  }
+}

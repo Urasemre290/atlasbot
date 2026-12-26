@@ -7,6 +7,7 @@ import type {
   AIProviderId,
   AppConfig,
   AuditLogEntry,
+  ChatMemoryMessage,
   ContactItem,
   MemoryChatSummary,
   MemoryStats,
@@ -155,6 +156,7 @@ const DEFAULT_CONFIG: AppConfig = {
   baseUrl: PROVIDER_PRESETS.gemini.baseUrl,
   apiKey: '',
   apiKeys: {},
+  tavilySearchApiKey: '',
   model: PROVIDER_PRESETS.gemini.defaultModel,
   imageModel: '',
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
@@ -337,6 +339,8 @@ export function getConfig(): AppConfig {
       typeof stored.requireOwnApiKey === 'boolean' ? stored.requireOwnApiKey : false,
     botName: botNameState.custom ? botNameState.name : botNameForModel(effectiveModel),
     botNameCustom: botNameState.custom,
+    tavilySearchApiKey:
+      typeof stored.tavilySearchApiKey === 'string' ? stored.tavilySearchApiKey.trim() : '',
     autoReplyEnabled:
       typeof stored.autoReplyEnabled === 'boolean' ? stored.autoReplyEnabled : true,
     autoReplyGroups:
@@ -385,6 +389,7 @@ export function getSafeConfig(): SafeAppConfig {
   const config = getConfig();
   const effective = getEffectiveApiKey(config);
   const hasRealKey = effective.source !== 'none';
+  const tavilyKey = getTavilySearchKey();
   return {
     provider: config.provider,
     baseUrl: config.baseUrl,
@@ -410,7 +415,19 @@ export function getSafeConfig(): SafeAppConfig {
     memoryLimit: config.memoryLimit,
     memoryStoreLimit: config.memoryStoreLimit,
     personality: config.personality,
+    hasTavilySearchKey: tavilyKey.key.length > 0,
+    maskedTavilySearchKey: tavilyKey.key ? maskApiKey(tavilyKey.key) : '',
+    tavilySearchKeySource: tavilyKey.source,
   };
+}
+
+// Tavily anahtarı önce panelden kaydedilen değerden, yoksa TAVILY_API_KEY ortam değişkeninden alınır.
+export function getTavilySearchKey(): { key: string; source: 'custom' | 'env' | 'none' } {
+  const custom = getConfig().tavilySearchApiKey;
+  if (custom) return { key: custom, source: 'custom' };
+  const env = (process.env.TAVILY_API_KEY || '').trim();
+  if (env) return { key: env, source: 'env' };
+  return { key: '', source: 'none' };
 }
 
 const DASHBOARD_HOST_HINTS: Array<{ match: (host: string, pathname: string) => boolean; apiUrl: string; label: string }> = [
@@ -527,6 +544,8 @@ export function updateConfig(patch: {
   memoryLimit?: number;
   memoryStoreLimit?: number;
   personality?: AIPersonality;
+  tavilySearchApiKey?: string;
+  clearTavilySearchKey?: boolean;
 }): SafeAppConfig {
   const current = getConfig();
   const nextProvider: AIProviderId =
@@ -552,6 +571,17 @@ export function updateConfig(patch: {
   }
   nextBaseUrl = check.url;
 
+  let nextTavilySearchApiKey = current.tavilySearchApiKey;
+  if (patch.clearTavilySearchKey) {
+    nextTavilySearchApiKey = '';
+  } else if (
+    typeof patch.tavilySearchApiKey === 'string' &&
+    patch.tavilySearchApiKey.trim() &&
+    !patch.tavilySearchApiKey.includes('••••')
+  ) {
+    nextTavilySearchApiKey = patch.tavilySearchApiKey.trim().slice(0, 200);
+  }
+
   const nextApiKeys: Partial<Record<AIProviderId, string>> = { ...current.apiKeys };
   if (patch.clearApiKey) {
     delete nextApiKeys[nextProvider];
@@ -570,6 +600,7 @@ export function updateConfig(patch: {
     baseUrl: nextBaseUrl,
     apiKey: nextApiKey,
     apiKeys: nextApiKeys,
+    tavilySearchApiKey: nextTavilySearchApiKey,
     model:
       typeof patch.model === 'string'
         ? patch.model.trim().slice(0, 120)
@@ -768,6 +799,7 @@ export function updateLogByContactOrCommand(
 // ---------- Per-Chat Conversation Memory (data/memory.json + data/memory_meta.json) ----------
 
 interface StoredMemoryMessage {
+  id?: string;
   role: 'user' | 'assistant';
   content: string;
   senderName?: string;
@@ -852,6 +884,7 @@ export function appendChatMemory(
   const metaStore = readMemoryMetaStore();
   const existing = Array.isArray(store[key]) ? store[key] : [];
   existing.push({
+    id: crypto.randomUUID(),
     role,
     content: cleanContent,
     ...(senderName && senderName.trim() ? { senderName: senderName.trim().slice(0, 60) } : {}),
@@ -889,6 +922,70 @@ export function deleteChatMemory(chatId: string): boolean {
 export function clearAllChatMemory(): void {
   atomicWriteJson(MEMORY_FILE, {});
   atomicWriteJson(MEMORY_META_FILE, {});
+}
+
+// Eski kayıtlarda kimlik yoksa bir kez atanır; böylece silme istekleri kararlı kimlikle çalışır.
+function ensureMessageIds(store: StoredMemoryStore, key: string): boolean {
+  const list = store[key];
+  if (!Array.isArray(list)) return false;
+  let changed = false;
+  for (const item of list) {
+    if (item && !item.id) {
+      item.id = crypto.randomUUID();
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export function getChatMemoryMessages(chatId: string): ChatMemoryMessage[] {
+  const key = chatId.trim();
+  if (!key || key.length > 160) return [];
+  const store = readMemoryStore();
+  if (ensureMessageIds(store, key)) atomicWriteJson(MEMORY_FILE, store);
+  const list = store[key];
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(
+      (item): item is StoredMemoryMessage & { id: string } =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        (item.role === 'user' || item.role === 'assistant') &&
+        typeof item.content === 'string',
+    )
+    .map((item) => ({
+      id: item.id,
+      role: item.role,
+      content: item.content,
+      ...(item.senderName ? { senderName: item.senderName } : {}),
+      timestamp: item.timestamp,
+    }));
+}
+
+// Verilen kimliklere sahip mesajları siler. Sohbet boşalırsa sohbet kaydı da kaldırılır.
+export function deleteChatMemoryMessages(chatId: string, ids: string[]): number {
+  const key = chatId.trim();
+  if (!key || key.length > 160 || ids.length === 0) return 0;
+  const store = readMemoryStore();
+  const metaStore = readMemoryMetaStore();
+  ensureMessageIds(store, key);
+  const list = store[key];
+  if (!Array.isArray(list)) return 0;
+
+  const wanted = new Set(ids);
+  const kept = list.filter((item) => !(item && item.id && wanted.has(item.id)));
+  const removed = list.length - kept.length;
+  if (removed === 0) return 0;
+
+  if (kept.length === 0) {
+    delete store[key];
+    delete metaStore[key];
+    atomicWriteJson(MEMORY_META_FILE, metaStore);
+  } else {
+    store[key] = kept;
+  }
+  atomicWriteJson(MEMORY_FILE, store);
+  return removed;
 }
 
 export function getMemoryStats(): MemoryStats {
