@@ -22,7 +22,7 @@ interface ContactsTabProps {
   onRemoveManualContact: (contactId: string) => Promise<void>;
 }
 
-// Büyük/küçük harf ve aksan duyarsız arama (Türkçe, Almanca, Rusça için de geçerli).
+// Case- and accent-insensitive search (applies to Turkish, German, and Russian as well).
 function normalizeSearch(value: string): string {
   return value
     .replace(/İ/g, 'i')

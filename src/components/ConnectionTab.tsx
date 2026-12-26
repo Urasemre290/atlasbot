@@ -23,7 +23,7 @@ interface ConnectionTabProps {
   config: SafeAppConfig;
   networkInfo: NetworkInfo | null;
   onReconnect: () => Promise<void>;
-  /** QR veya telefon numarasıyla bağlantı başlatır; hata varsa metnini döndürür. */
+  /** Starts a connection via QR or phone number; returns the error text if there is one. */
   onConnect: (method: 'qr' | 'phone', phone?: string) => Promise<string | null>;
   onLogout: () => Promise<void>;
   onToggleBot: (active: boolean) => Promise<void>;
@@ -107,7 +107,7 @@ export function ConnectionTab({
     }
   };
 
-  // Bağlantı yöntemi seçimi: boşta, hatadan sonra veya kullanıcı yöntem değiştirmek isterse
+  // Connection method selection: when idle, after an error, or if the user wants to change the method
   const showChooser =
     chooserOpen || status.state === 'disconnected' || status.state === 'error';
 

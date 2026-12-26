@@ -75,7 +75,7 @@ export const PROVIDER_PRESETS: Record<
   },
   claude: {
     label: 'Anthropic Claude',
-    // Claude API'nin OpenAI SDK uyumlu uç noktası (Anthropic: test/karşılaştırma amaçlı katman).
+    // Claude API's OpenAI SDK-compatible endpoint (Anthropic: a layer for testing/comparison purposes).
     baseUrl: 'https://api.anthropic.com/v1/',
     defaultModel: '',
     requiresKey: true,
@@ -99,7 +99,7 @@ export const PROVIDER_PRESETS: Record<
     },
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: '',
-    // Yerel/özel uç noktaların (LM Studio, vLLM vb.) çoğu anahtar istemez; anahtar yoksa istek anahtarsız gönderilir.
+    // Most local/custom endpoints (LM Studio, vLLM, etc.) do not require a key; if there is no key, the request is sent without one.
     requiresKey: false,
     keyUrl: '',
     models: [],
@@ -121,12 +121,12 @@ const VALID_PERSONALITIES: ReadonlySet<AIPersonality> = new Set([
   'witty',
 ]);
 
-// Kişilik metni kullanıcı tarafından yazılır; varsayılan olarak boştur.
+// The personality text is written by the user; it is empty by default.
 const DEFAULT_SYSTEM_PROMPT = '';
 
 const DEFAULT_BOT_NAME = 'Atlas';
 
-// Bazı model ailelerinde ilk harf dökümü yerine doğru yazım kullanılır.
+// For some model families, correct capitalization is used instead of a raw first-letter transformation.
 const BOT_NAME_OVERRIDES: Record<string, string> = {
   gpt: 'GPT',
   deepseek: 'DeepSeek',
@@ -137,7 +137,7 @@ function cleanBotName(raw: string): string {
 }
 
 /**
- * Seçili modelden çağrı ismi türetir: "gemini-2.5-flash" → "Gemini",
+ * Derives the call name from the selected model: "gemini-2.5-flash" → "Gemini",
  * "anthropic/claude-sonnet-4-6" → "Claude", "gpt-4o" → "GPT".
  */
 export function botNameForModel(model: string): string {
@@ -150,7 +150,7 @@ export function botNameForModel(model: string): string {
   return key.charAt(0).toUpperCase() + key.slice(1);
 }
 
-/** Kayıtlı çağrı ismini okur. Eski sürümler her zaman bir ad kaydediyordu; varsayılan dışındaki ad kullanıcınındır. */
+/** Reads the saved call name. Older versions always saved a name; a name other than the default belongs to the user. */
 function readStoredBotName(stored: Partial<AppConfig>): { name: string; custom: boolean } {
   const name = typeof stored.botName === 'string' ? cleanBotName(stored.botName) : '';
   if (!name) return { name: '', custom: false };
@@ -170,7 +170,7 @@ const DEFAULT_CONFIG: AppConfig = {
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   whitelistMode: true,
   selfChatEnabled: false,
-  // Sahip numarası yalnızca panelden girilir; ortam değişkeninden otomatik doldurulmaz.
+  // The owner number is entered only in the panel; it is not auto-filled from an environment variable.
   ownerNumber: '',
   sendCooldownMs: 4000,
   allowLocalEndpoint: false,
@@ -195,7 +195,7 @@ function ensureDir(dirPath: string): void {
   }
 }
 
-// Ayrıştırılmış JSON önbelleği: dosya değişmediyse (mtime + boyut) yeniden okunmaz, ayrıştırılmaz.
+// Parsed JSON cache: if the file has not changed (mtime + size), it is not re-read or re-parsed.
 const jsonCache = new Map<string, { mtimeMs: number; size: number; value: unknown }>();
 
 function atomicWriteJson(filePath: string, data: unknown): void {
@@ -228,11 +228,11 @@ function readJsonOrInit<T>(filePath: string, fallback: T): T {
     jsonCache.set(resolved, { mtimeMs: stat.mtimeMs, size: stat.size, value });
     return value;
   } catch {
-    // Bozuk dosyayı sessizce silmek yerine yedekle (veri kaybı olmasın).
+    // Back up a corrupt file instead of silently deleting it (to avoid data loss).
     try {
       fs.renameSync(filePath, `${filePath}.corrupt-${Date.now()}`);
     } catch {
-      // yedekleme başarısızsa yeni dosya yine de oluşturulur
+      // if the backup fails, the new file is still created
     }
     atomicWriteJson(filePath, fallback);
     return fallback;
@@ -277,8 +277,8 @@ export function maskApiKey(key: string): string {
 }
 
 /**
- * Yapıştırılan anahtarı temizler: boşlukları, çevreleyen tırnakları ve "Bearer " önekini kaldırır.
- * (.env dosyasından veya dokümandan kopyalanan anahtarlarda sık görülür.)
+ * Cleans a pasted key: removes spaces, surrounding quotes and the "Bearer " prefix.
+ * (Common with keys copied from a .env file or documentation.)
  */
 export function cleanApiKey(raw: string): string {
   return raw
@@ -331,7 +331,7 @@ export function getConfig(): AppConfig {
       ? stored.provider
       : DEFAULT_CONFIG.provider;
   const apiKeys = sanitizeApiKeys(stored.apiKeys);
-  // Eski sürüm tek bir anahtar saklıyordu; yalnızca yeni alan yoksa ona geri dönülür.
+  // Older versions stored a single key; fall back to it only if the new field is missing.
   if (!stored.apiKeys && typeof stored.apiKey === 'string' && stored.apiKey.trim()) {
     apiKeys[provider] = stored.apiKey.trim();
   }
@@ -402,15 +402,15 @@ export function getConfig(): AppConfig {
   };
 }
 
-// Bekleme süresi yalnızca "Owner lock" (Self-Chat) açıkken uygulanır.
-// Kapalıyken yanıtlar bekletilmeden hemen gider.
+// The wait time applies only when "Owner lock" (Self-Chat) is on.
+// When it is off, replies are sent immediately without waiting.
 export function getEffectiveCooldownMs(config: Pick<AppConfig, 'selfChatEnabled' | 'sendCooldownMs'>): number {
   return config.selfChatEnabled ? config.sendCooldownMs : 0;
 }
 
 export type ApiKeyResolution = { key: string; source: 'custom' | 'env' | 'none' };
 
-// Belirli bir sağlayıcının anahtarını çözer: önce o sağlayıcı için kaydedilen anahtar, sonra ortam değişkeni.
+// Resolves a specific provider's key: first the key saved for that provider, then the environment variable.
 export function getApiKeyForProvider(config: AppConfig, provider: AIProviderId): ApiKeyResolution {
   const typed = cleanApiKey(config.apiKeys?.[provider] || '');
   if (typed) {
@@ -428,7 +428,7 @@ export function getApiKeyForProvider(config: AppConfig, provider: AIProviderId):
   return { key: '', source: 'none' };
 }
 
-// Etkin (aktif) sağlayıcının anahtarı.
+// Key of the active provider.
 export function getEffectiveApiKey(config: AppConfig): ApiKeyResolution {
   return getApiKeyForProvider(config, config.provider);
 }
@@ -485,7 +485,7 @@ export function getSafeConfig(): SafeAppConfig {
   };
 }
 
-// Tavily anahtarı önce panelden kaydedilen değerden, yoksa TAVILY_API_KEY ortam değişkeninden alınır.
+// The Tavily key is taken first from the value saved in the panel, otherwise from the TAVILY_API_KEY environment variable.
 export function getTavilySearchKey(): { key: string; source: 'custom' | 'env' | 'none' } {
   const custom = getConfig().tavilySearchApiKey;
   if (custom) return { key: custom, source: 'custom' };
@@ -528,8 +528,8 @@ const DASHBOARD_HOST_HINTS: Array<{ match: (host: string, pathname: string) => b
 ];
 
 /**
- * Kullanıcı tam uç nokta yapıştırırsa (".../v1/chat/completions") SDK yolu ikinci kez ekler ve 404 alınır.
- * Bu yüzden sondaki "/chat/completions" kısmı otomatik kaldırılır.
+ * If the user pastes a full endpoint (".../v1/chat/completions") the SDK adds the path a second time and a 404 results.
+ * For this reason the trailing "/chat/completions" part is removed automatically.
  */
 export function stripCompletionsSuffix(rawUrl: string): string {
   return rawUrl.trim().replace(/\/chat\/completions\/?$/i, '');
@@ -562,7 +562,7 @@ export function validateEndpointUrl(rawUrl: string, allowLocal: boolean): { ok: 
     return { ok: false, error: st('ipBlocked') };
   }
 
-  // host.docker.internal: konteynerden ana bilgisayardaki servislere (Ollama) erişim adresi.
+  // host.docker.internal: the address used to reach host services (Ollama) from the container.
   const isLoopback =
     host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === 'host.docker.internal';
   if (isLoopback) {
@@ -579,7 +579,7 @@ export function validateEndpointUrl(rawUrl: string, allowLocal: boolean): { ok: 
     return { ok: false, error: st('privateNetwork') };
   }
 
-  // Özel ağdaki (LAN) sunucular, yalnızca "yerel uç noktaya izin ver" açıkken kabul edilir.
+  // LAN servers on the private network are accepted only when "Local Endpoint Permission" is on.
   const isLanAddress =
     /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
   if (isLanAddress) {
@@ -661,7 +661,7 @@ export function updateConfig(patch: {
   }
 
   const nextApiKeys: Partial<Record<AIProviderId, string>> = { ...current.apiKeys };
-  // Anahtar temizleme, formda seçili olan sağlayıcıya uygulanır (aktif sağlayıcıya değil).
+  // Key cleaning applies to the provider selected in the form (not the active provider).
   const clearTarget: AIProviderId =
     patch.clearApiKeyFor && patch.clearApiKeyFor in PROVIDER_PRESETS
       ? patch.clearApiKeyFor
@@ -673,7 +673,7 @@ export function updateConfig(patch: {
   }
   const nextApiKey = nextApiKeys[nextProvider] || '';
 
-  // Çağrı ismi: boş gönderilirse otomatik (modelden türetilen) moda döner; gönderilmezse mevcut hali korunur.
+  // Call name: if sent empty, it returns to automatic mode (derived from the model); if not sent, the current value is kept.
   const botNameInput = typeof patch.botName === 'string' ? cleanBotName(patch.botName) : null;
   const nextBotNameCustom = botNameInput === null ? current.botNameCustom : botNameInput.length > 0;
   const nextBotNameStored = nextBotNameCustom ? botNameInput || current.botName : '';
@@ -829,7 +829,7 @@ export function removeManualContact(contactId: string): void {
   toggleWhitelistId(contactId, false);
 }
 
-// Kayıtta sistem metinleri anahtar olarak tutulur (LogText); okunurken seçili dile çevrilir.
+// System texts are stored as keys in the record (LogText) and translated into the selected language when read.
 export type AuditLogInput = Omit<AuditLogEntry, 'id' | 'timestamp' | 'command' | 'errorDetail'> & {
   command: string | LogText;
   errorDetail?: string | LogText;
@@ -905,7 +905,7 @@ interface StoredMemoryMeta {
 
 type StoredMemoryMetaStore = Record<string, StoredMemoryMeta>;
 
-// 0 = sınırsız. Kullanıcı Ayarlar ekranından kendi sınırını belirler.
+// 0 = unlimited. The user sets their own limit on the Settings screen.
 const MEMORY_LIMIT_MAX = 100000;
 const MEMORY_STORE_LIMIT_MAX = 1000000;
 
@@ -1018,7 +1018,7 @@ export function clearAllChatMemory(): void {
   atomicWriteJson(MEMORY_META_FILE, {});
 }
 
-// Eski kayıtlarda kimlik yoksa bir kez atanır; böylece silme istekleri kararlı kimlikle çalışır.
+// Old records without an ID get one assigned once, so delete requests work with stable IDs.
 function ensureMessageIds(store: StoredMemoryStore, key: string): boolean {
   const list = store[key];
   if (!Array.isArray(list)) return false;
@@ -1057,7 +1057,7 @@ export function getChatMemoryMessages(chatId: string): ChatMemoryMessage[] {
     }));
 }
 
-// Verilen kimliklere sahip mesajları siler. Sohbet boşalırsa sohbet kaydı da kaldırılır.
+// Deletes messages with the given IDs. If the chat becomes empty, the chat record is also removed.
 export function deleteChatMemoryMessages(chatId: string, ids: string[]): number {
   const key = chatId.trim();
   if (!key || key.length > 160 || ids.length === 0) return 0;

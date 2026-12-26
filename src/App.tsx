@@ -71,12 +71,12 @@ const EMPTY_STATUS: WhatsAppStatusSnapshot = {
   lastSyncAt: null,
 };
 
-// Yönetici şifresi yok: panel yalnızca bu bilgisayardan erişilebilir (sunucu localhost'ta dinler).
+// No admin password: the panel is accessible only from this computer (the server listens on localhost).
 export default function App() {
   const [language, setLanguage] = useState<AppLanguage>(() => getInitialLanguage());
   const [languageConfirmed, setLanguageConfirmed] = useState<boolean>(() => hasSelectedLanguage());
   const [languageModalOpen, setLanguageModalOpen] = useState(false);
-  // Modal açıldığındaki dil; X ile kapatılırsa buna geri dönülür.
+  // Language when the modal was opened; if closed with X, it reverts to this.
   const languageBeforeModalRef = useRef<AppLanguage>('en');
 
   const openLanguageModal = () => {
@@ -109,7 +109,7 @@ export default function App() {
     setLanguageModalOpen(false);
   };
 
-  // <html lang> ve sayfa başlığı seçili dili izlesin.
+  // <html lang> and the page title should follow the selected language.
   useEffect(() => {
     document.documentElement.lang = language;
     document.title = translate(language, 'appDocTitle');
@@ -179,7 +179,7 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
   const [toast, setToast] = useState<string | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
-  // Sunucu mesajları seçili arayüz diline göre üretilsin diye dil her istekte ve socket'te bildirilir.
+  // The language is sent with every request and on the socket so server messages are generated in the selected UI language.
   const languageRef = useRef(language);
   useEffect(() => {
     languageRef.current = language;
@@ -287,7 +287,7 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
       setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
     });
 
-    // Dil değişince sunucu karşılama mesajını yeniden üretir; açık panel de güncellensin.
+    // When the language changes, the server regenerates the welcome message; the open panel is updated too.
     socket.on('chat:welcome', (msg: ChatMessage) => {
       setChatMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
     });
@@ -347,14 +347,14 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
         showToast(data.error || t('toastCommandFailed'));
       }
     } catch {
-      // Ağ hatası: kullanıcıya bildir, işlenmeyen bir promise hatası bırakma.
+      // Network error: notify the user and do not leave an unhandled promise rejection.
       showToast(t('toastCommandFailed'));
     } finally {
       setSendingChat(false);
     }
   };
 
-  // Dosya yükleme: ham gövde olarak gönderilir; ad ve tür başlıklarla iletilir.
+  // File upload: sent as a raw body; name and type are passed in headers.
   const handleUploadFile = async (file: File): Promise<MediaFileItem | null> => {
     try {
       const res = await authFetch('/api/chat/attachment', {
@@ -423,7 +423,7 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
     await authFetch('/api/whatsapp/reconnect', { method: 'POST' });
   };
 
-  /** QR (method: 'qr') veya telefon numarasıyla (method: 'phone') bağlantı başlatır. */
+  /** Starts a connection via QR (method: 'qr') or phone number (method: 'phone'). */
   const handleConnect = async (method: 'qr' | 'phone', phone?: string): Promise<string | null> => {
     const res = await authFetch('/api/whatsapp/connect', {
       method: 'POST',

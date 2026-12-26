@@ -24,7 +24,7 @@ export function useLanguage(): AppLanguage {
   return useContext(LanguageContext);
 }
 
-/** Tarih/saat biçimlendirme için yerel ayar. */
+/** Locale for date/time formatting. */
 export function useLocale(): string {
   return LOCALE_BY_LANG[useLanguage()];
 }
@@ -34,15 +34,15 @@ export function useSpeechLang(): string {
   return SPEECH_LANG_BY_LANG[useLanguage()];
 }
 
-/** Düz metin çeviri fonksiyonu. `{name}` biçimindeki yer tutucuları doldurur. */
+/** Plain text translation function. `{name}` placeholders are filled in. */
 export function useT(): (key: TranslationKey, vars?: TVars) => string {
   const lang = useLanguage();
   return (key, vars) => translate(lang, key, vars);
 }
 
 /**
- * Biçimlendirilmiş (JSX içeren) çeviri. Değerler string ya da React düğümü olabilir;
- * `{name}` yer tutucuları ilgili düğümle değiştirilir.
+ * Formatted (JSX-containing) translation. Values may be strings or React nodes;
+ * `{name}` placeholders are replaced with the corresponding node.
  */
 export function useRichT(): (key: TranslationKey, vars?: Record<string, ReactNode>) => ReactNode {
   const lang = useLanguage();

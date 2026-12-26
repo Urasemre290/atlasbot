@@ -83,10 +83,10 @@ import { AppError, L, normalizeLanguage, onUiLanguageChange, setUiLanguage, st, 
 initStorage();
 
 const PORT = Number(process.env.PORT || 3000);
-// Panelin yönetici şifresi yoktur. Bu yüzden yalnızca bu bilgisayarda dinler;
-// Docker içinde konteyner dışarıdan erişilebilsin diye 0.0.0.0 kullanılır (compose yalnızca 127.0.0.1'e bağlar).
+// The panel has no admin password, so it listens only on this computer;
+// 0.0.0.0 is used so the container can be reached from outside Docker (compose binds only to 127.0.0.1).
 const HOST = process.env.IN_DOCKER === 'true' ? '0.0.0.0' : '127.0.0.1';
-// Yalnızca yerel ana makine adlarından gelen istekler kabul edilir (DNS yeniden bağlama saldırısına karşı).
+// Only requests from local host names are accepted (protection against DNS rebinding attacks).
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 function isLocalHostHeader(hostHeader: string | undefined): boolean {
@@ -95,7 +95,7 @@ function isLocalHostHeader(hostHeader: string | undefined): boolean {
   const name = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
   return LOCAL_HOSTNAMES.has(name);
 }
-// Varsayılan: üretim modu (derlenmiş dist/ arayüzü sunulur). Geliştirme için `npm run dev` (--dev).
+// Default: production mode (serves the compiled dist/ UI). For development, `npm run dev` (--dev).
 const isDev = process.argv.includes('--dev') || process.env.NODE_ENV === 'development';
 
 // In-memory authoritative state for pending actions & chat transcript
@@ -111,22 +111,22 @@ const chatMessages: ChatMessage[] = [
   },
 ];
 
-// Karşılama mesajı henüz değiştirilmemişse arayüz dili değiştiğinde onu da günceller.
+// If the welcome message has not been changed yet, it is also updated when the UI language changes.
 onUiLanguageChange(() => {
   const welcome = chatMessages[0];
   if (welcome?.id === 'msg_welcome') {
     welcome.content = st('welcomeMessage');
     io.to('authenticated').emit('chat:welcome', welcome);
   }
-  // Günlükler seçili dile göre yeniden çevrilip açık panellere gönderilir.
+  // Logs are re-translated into the selected language and sent to open panels.
   io.to('authenticated').emit('logs:updated', getLogs().slice(0, 300));
 });
 
 // Per-chat cooldown map for wake-word auto-replies
 const wakeWordLastReplyAt = new Map<string, number>();
 
-// Self-chat komutları arasında bekleme süresi kadar aralık bırakılır.
-// Aralık dolmadan gelen komut reddedilmez; sırası gelince işlenir.
+// A gap equal to the wait time is kept between self-chat commands.
+// A command that arrives before the gap ends is not rejected; it is processed when its turn comes.
 let nextSelfChatSlotAt = 0;
 async function runPacedSelfChatCommand(commandText: string): Promise<void> {
   const cooldownMs = getEffectiveCooldownMs(getConfig());
@@ -152,15 +152,15 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Express 4, async işleyicilerdeki reddedilen Promise'leri yakalamaz. Bu sarmalayıcı
-// hataları hata ara katmanına iletir; aksi halde istek askıda kalabilir veya süreç çökebilir.
+// Express 4 does not catch rejected Promises in async handlers. This wrapper
+// passes errors to the error middleware; otherwise the request can hang or the process can crash.
 type RouteHandler = (req: Request, res: Response) => unknown;
 function asyncRoute(handler: RouteHandler) {
   return (req: Request, res: Response, next: NextFunction): void => {
     Promise.resolve(handler(req, res)).catch(next);
   };
 }
-// Arayüz dili her istekte başlıkla bildirilir; sunucu mesajları bu dile göre üretilir.
+// The UI language is sent in a header with every request; server messages are generated in that language.
 app.use((req: Request, _res: Response, next: NextFunction) => {
   const header = req.headers['x-ui-language'];
   if (typeof header === 'string') setUiLanguage(header);
@@ -267,7 +267,7 @@ const whatsapp = new WhatsAppService({
   },
 });
 
-// Panelden yüklenen dosyalar bu sabit kimlikle saklanır (WhatsApp sohbetlerinden ayrı tutulur).
+// Files uploaded from the panel are stored under this fixed ID (kept separate from WhatsApp chats).
 const WEB_CHAT_ID = 'web-panel';
 
 function mediaItemFor(meta: ChatMediaMeta, chatNames?: Map<string, string>): MediaFileItem {
@@ -307,7 +307,7 @@ function emitMemoryUpdated(): {
   return payload;
 }
 
-// AI'nin oluşturduğu dosyaları kaydeder ve WhatsApp sohbetine gönderir.
+// Saves files created by the AI and sends them to the WhatsApp chat.
 async function sendGeneratedFiles(
   remoteJid: string,
   files: GeneratedFile[],
@@ -350,10 +350,10 @@ async function sendGeneratedFiles(
   }
 }
 
-// Panelde en son yüklenen (aktif) belge. Sonraki mesajlar bu belgenin metnini bağlam olarak kullanır.
+// The most recently uploaded (active) document in the panel. Later messages use this document's text as context.
 let activeWebDocumentId: string | null = null;
 
-// Panelde seçilen dosya ile yapılan sohbet: dosya kaydedilir, metni çıkarılır ve yanıt üretilir.
+// Chat using the file selected in the panel: the file is saved, its text extracted, and a reply generated.
 async function processWebAttachmentChat(
   message: string,
   mediaId: string,
@@ -461,14 +461,14 @@ async function processWebAttachmentChat(
   return { userMsg, assistantMsg, actions: [] };
 }
 
-// Etiket ve bot numarası metinden çıkarılır; kalan metin istem olur (boşsa "Merhaba").
+// Tags and the bot number are removed from the text; the remaining text becomes the prompt (if empty, "Hello").
 function stripBotMention(text: string, botDigits: string[]): string {
   let out = text.replace(/@\d{5,}/g, ' ');
   for (const digits of botDigits) {
-    // Numara arasına boşluk/tire konabilir; daha uzun bir numaranın parçası olarak eşleşmez.
+    // A space or dash may be placed between digits; it will not match as part of a longer number.
     if (digits) out = out.replace(new RegExp(`\\+?${digits.split('').join('[\\s\\-().]*')}(?!\\d)`, 'g'), ' ');
   }
-  return out.replace(/\s+/g, ' ').trim() || 'Merhaba';
+  return out.replace(/\s+/g, ' ').trim() || 'Hello';
 }
 
 async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Promise<void> {
@@ -495,7 +495,7 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
       )
     : '';
 
-  // Sessiz çıkışların nedenini log panelinde göstermek için ses akışına özel yardımcı.
+  // Helper for the audio flow to show the reason for silent exits in the log panel.
   const logVoiceSkip = (reason: LogText): void => {
     recordAndEmitLog({
       source: 'system',
@@ -589,7 +589,7 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
       : '';
   const senderLabel = event.isGroup ? event.senderName : event.isFromMe ? 'Ben' : undefined;
 
-  // Medya bellek açıksa diske kaydedilir; yanıt gerekirse aynı indirilmiş veriyi kullanır.
+  // If media memory is on, media is saved to disk; a reply reuses the same downloaded data if needed.
   let mediaLoad: Promise<Buffer> | null = null;
   const loadEventMedia = (): Promise<Buffer> => {
     if (!event.downloadMedia) return Promise.reject(new MediaError(st('mediaDownloadFailed')));
@@ -607,7 +607,7 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
         buffer: await loadEventMedia(),
       });
     } catch {
-      // İndirme veya kayıt hatasında sohbet akışı durmaz.
+      // A download or save error does not stop the chat flow.
       savedMedia = null;
     }
   }
@@ -634,12 +634,12 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
   const wakeMatch = isVoice
     ? matchesWakeWordAtStart(messageText, cfg.botName)
     : matchesWakeWord(messageText, cfg.botName);
-  // Riskli mod: ad anılmasa da gelen düz metin mesajına cevap ver. Bot'un kendi mesajları ve ses/medya hariç.
+  // Risky mode: reply to incoming plain text messages even if the name is not mentioned. The bot's own messages and audio/media are excluded.
   const riskyMatch =
     !wakeMatch.matched && cfg.replyToAllMessages && !isVoice && !mediaKind && !event.isFromMe && messageText.trim()
       ? { matched: true, cleanedPrompt: messageText.trim() }
       : null;
-  // Etiketleme: bot numarası @ ile ya da numara yazılarak anıldıysa ad geçmese de çağrılmış sayılır.
+  // Tagging: if the bot is mentioned with @ or by writing its number, it counts as called even if the name is not used.
   const mentionMatch =
     !wakeMatch.matched && !isVoice && event.mentionsBot
       ? { matched: true, cleanedPrompt: stripBotMention(messageText, event.botDigits ?? []) }
@@ -675,8 +675,8 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
     }
   }
 
-  // Spam koruması: ayarlardaki "Ardışık mesaj bekleme süresi" kadar, sohbet içinde kişi başına bekleme.
-  // Böylece bir kişinin hızlı mesajları diğer kişilerin cevaplarını engellemez.
+  // Spam protection: a per-person wait within the chat, equal to the "Consecutive message wait time" setting.
+  // This way one person's fast messages do not block other people's replies.
   const cooldownKey = `${event.remoteJid}|${event.senderPhone || event.senderName}`;
   const now = Date.now();
   const lastAt = wakeWordLastReplyAt.get(cooldownKey) || 0;
@@ -701,7 +701,7 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
 
   wakeWordLastReplyAt.set(cooldownKey, now);
 
-  // Sohbetin medya araçları: liste ve analiz yalnızca bu sohbetin kayıtlarıyla çalışır.
+  // The chat's media tools: listing and analysis work only with this chat's records.
   const toMediaItem = (m: ChatMediaMeta): MediaListItem => ({
     id: m.id,
     kind: m.kind,
@@ -723,6 +723,18 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
             const meta = getChatMediaMeta(mediaId);
             if (!meta || meta.chatId !== chatId) throw new MediaError(st('mediaNotFound'));
             return analyzeChatMedia({ mediaId, question });
+          },
+          // Only files saved in this same chat can be sent again, and only to this chat.
+          send: async (mediaId) => {
+            const stored = readChatMedia(mediaId);
+            if (!stored || stored.meta.chatId !== chatId) throw new MediaError(st('mediaNotFound'));
+            await whatsapp.sendDocumentReply(
+              chatId,
+              { buffer: stored.buffer, mimeType: stored.meta.mimeType, fileName: stored.meta.fileName },
+              '',
+              event.quotedMsg,
+            );
+            return { fileName: stored.meta.fileName };
           },
         }
       : undefined;
@@ -749,7 +761,7 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
         });
     const generatedImages = result.images;
     if (generatedImages.length > 0) {
-      // Üretilen görseller WhatsApp'a gönderilir; ilk görsele yanıt metni yazı olarak eklenir.
+      // Generated images are sent to WhatsApp; the reply text is added as a caption on the first image.
       for (const [index, image] of generatedImages.entries()) {
         await whatsapp.sendImageReply(
           event.remoteJid,
@@ -870,7 +882,7 @@ async function processIncomingCommand(
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
   try {
-    // Panelde aktif belge varsa metni bağlam olarak verilir; modelin ürettiği dosyalar sohbete eklenir.
+    // If there is an active document in the panel, its text is given as context; files produced by the model are added to the chat.
     let documentContext: ChatDocumentContext | undefined;
     if (source === 'web' && activeDocumentId) {
       try {
@@ -953,7 +965,7 @@ async function processIncomingCommand(
 }
 
 // ---------- Socket.io (Direct Access — No Password Gate) ----------
-// Kayıtlı arayüz dili açılışta uygulanır: karşılama ve sunucu mesajları yeniden başlatmada da seçilen dilde kalır.
+// The saved UI language is applied at startup: welcome and server messages stay in the selected language after a restart.
 const savedUiLanguage = normalizeLanguage(getConfig().uiLanguage);
 if (savedUiLanguage) setUiLanguage(savedUiLanguage);
 
@@ -976,7 +988,7 @@ io.on('connection', (socket) => {
 });
 
 function getNetworkInfo() {
-  // Panel yalnızca bu bilgisayardan erişilebilir; ağ adresi gösterilmez.
+  // The panel is accessible only from this computer; no network address is shown.
   return {
     port: PORT,
     localhostUrl: `http://localhost:${PORT}`,
@@ -985,7 +997,7 @@ function getNetworkInfo() {
 }
 
 // ---------- API Routes ----------
-// Arayüz dili sunucuda (data/config.json) saklanır: tarayıcı değişse ya da Docker yeniden başlasa da seçim korunur.
+// The UI language is stored on the server (data/config.json): the choice is kept even if the browser changes or Docker restarts.
 app.get('/api/ui-language', (_req: Request, res: Response) => {
   res.json({ language: normalizeLanguage(getConfig().uiLanguage) });
 });
@@ -1148,7 +1160,7 @@ app.post('/api/chat', asyncRoute(async (req: Request, res: Response) => {
   res.json({ ok: true, ...result });
 }));
 
-// Dosya yükleme: ham gövde (application/octet-stream), dosya adı X-File-Name başlığında (URL kodlu).
+// File upload: raw body (application/octet-stream), file name in the X-File-Name header (URL-encoded).
 function decodeHeaderName(value: unknown): string {
   if (typeof value !== 'string') return '';
   try {
@@ -1244,7 +1256,7 @@ app.get('/api/memory', (_req: Request, res: Response) => {
 });
 
 app.delete('/api/memory/:chatId', (req: Request, res: Response) => {
-  // Express route parametrelerini zaten çözer; burada ikinci kez çözülmez.
+  // Express already decodes route parameters; they are not decoded a second time here.
   const chatId = (req.params.chatId || '').trim();
   if (!chatId || chatId.length > 160 || !chatId.includes('@')) {
     res.status(400).json({ error: st('chatIdInvalid') });
@@ -1265,7 +1277,7 @@ app.delete('/api/memory/:chatId', (req: Request, res: Response) => {
   res.json({ ok: true, deleted, memoryStats: stats, memoryChats: chats });
 });
 
-// Sohbetteki tek tek mesajları listeler (panelde satıra tıklanınca açılır).
+// Lists the individual messages in the chat (opened by clicking a row in the panel).
 app.get('/api/memory/:chatId/messages', (req: Request, res: Response) => {
   const chatId = (req.params.chatId || '').trim();
   if (!chatId || chatId.length > 160 || !chatId.includes('@')) {
@@ -1275,7 +1287,7 @@ app.get('/api/memory/:chatId/messages', (req: Request, res: Response) => {
   res.json({ ok: true, messages: getChatMemoryMessages(chatId) });
 });
 
-// Seçili mesajları siler. Kimlikler sunucudaki kayıtla eşleşmezse hiçbir şey silinmez.
+// Deletes the selected messages. If the IDs do not match the server's records, nothing is deleted.
 app.post('/api/memory/:chatId/messages/delete', (req: Request, res: Response) => {
   const chatId = (req.params.chatId || '').trim();
   if (!chatId || chatId.length > 160 || !chatId.includes('@')) {
@@ -1454,7 +1466,7 @@ app.post('/api/whatsapp/reconnect', asyncRoute(async (_req: Request, res: Respon
   res.json({ ok: true, status: whatsapp.getStatus() });
 }));
 
-// Bağlantı yöntemi: 'qr' veya 'phone' (telefon numarası, ülke koduyla)
+// Connection method: 'qr' or 'phone' (phone number, with country code)
 app.post('/api/whatsapp/connect', asyncRoute(async (req: Request, res: Response) => {
   const method = req.body?.method === 'phone' ? 'phone' : 'qr';
   if (method === 'phone') {
@@ -1574,7 +1586,7 @@ async function mountFrontend(): Promise<void> {
 
 await mountFrontend();
 
-// Genel hata ara katmanı: yakalanmamış hatalar JSON olarak döner ve süreç çökmez.
+// Global error middleware: uncaught errors are returned as JSON and the process does not crash.
 app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) {
     next(err);
@@ -1613,7 +1625,7 @@ const handleShutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
   await whatsapp.shutdown();
-  // io.close() açık panel bağlantılarını da kapatır ve HTTP sunucusunu durdurur.
+  // io.close() also closes open panel connections and stops the HTTP server.
   io.close(() => process.exit(0));
 };
 

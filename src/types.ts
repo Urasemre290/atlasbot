@@ -15,7 +15,7 @@ export interface ProviderPreset {
   requiresKey: boolean;
   keyUrl: string;
   isLocal?: boolean;
-  /** Arayüzde öneri olarak gösterilen model adları (serbest metin de girilebilir). */
+  /** Model names suggested in the UI (free text can also be entered). */
   models?: string[];
 }
 
@@ -27,7 +27,7 @@ export interface MemoryStats {
   fileCount: number;
 }
 
-// Panelde ve WhatsApp'tan kaydedilen dosyaların özeti (indirme ve silme için kimlik içerir).
+// Summary of files saved from the panel and WhatsApp (includes an ID for download and delete).
 export interface MediaFileItem {
   id: string;
   name: string;
@@ -77,7 +77,7 @@ export interface SafeAppConfig {
   hasTavilySearchKey: boolean;
   maskedTavilySearchKey: string;
   tavilySearchKeySource: 'custom' | 'env' | 'none';
-  // Her sağlayıcı için ayrı anahtar durumu (sağlayıcı değişince doğru anahtar gösterilsin diye).
+  // Separate key status for each provider (so the correct key is shown when the provider changes).
   providerKeys: Record<AIProviderId, ProviderKeyStatus>;
 }
 
@@ -134,7 +134,7 @@ export interface WhatsAppStatusSnapshot {
   state: WhatsAppConnectionState;
   qrDataUrl: string | null;
   qrUpdatedAt: string | null;
-  /** Telefon numarasıyla girişte gösterilen 8 karakterli kod (ABCD-EFGH). */
+  /** 8-character code shown when logging in with a phone number (ABCD-EFGH). */
   pairingCode: string | null;
   connectedNumber: string | null;
   connectedName: string | null;

@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Sohbetlerde gelen medyanın (fotoğraf, video, belge, müzik) diskte saklandığı yer.
-// Bellek mesajları yalnızca bu kayıtlara kimlik ile bağlanır; dosya içeriği belleğe yazılmaz.
+// Where media received in chats (photos, videos, documents, music) is stored on disk.
+// Memory messages link only to these records by ID; file contents are not written to memory.
 
 export type ChatMediaKind = 'image' | 'video' | 'document' | 'music';
 
@@ -21,9 +21,9 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const INDEX_FILE = path.join(DATA_DIR, 'media_index.json');
 
-// Tek dosya için kaydetme sınırı. Analiz sırasında daha sıkı sınırlar ayrıca uygulanır.
+// Save limit for a single file. Stricter limits are also applied during analysis.
 export const MEDIA_SAVE_MAX_FILE_BYTES = 25 * 1024 * 1024;
-// Tüm kayıtlı medyanın toplam sınırı. Aşılırsa en eski dosyalar silinir.
+// Total limit for all saved media. If exceeded, the oldest files are deleted.
 export const MEDIA_STORE_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -44,7 +44,7 @@ function readIndex(): MediaIndex {
       return raw as MediaIndex;
     }
   } catch {
-    // Dosya henüz yoksa boş indeks kullanılır.
+    // If the file does not exist yet, an empty index is used.
   }
   return {};
 }
@@ -61,7 +61,7 @@ function blobPath(id: string): string {
   return path.join(MEDIA_DIR, `${id}.bin`);
 }
 
-// Dizindeki kayıtları ve dosyalarını siler. Silinen indeks kaydı sayısını döndürür.
+// Deletes the records and files in the directory. Returns the number of deleted index records.
 function removeEntries(index: MediaIndex, ids: string[]): number {
   let removed = 0;
   for (const id of ids) {
@@ -101,7 +101,7 @@ export function saveChatMedia(params: {
   const index = readIndex();
   index[id] = meta;
 
-  // Toplam sınır aşılırsa en eski kayıtlar silinir; yeni kayıt korunur.
+  // If the total limit is exceeded, the oldest records are deleted; the new record is kept.
   let total = Object.values(index).reduce((sum, item) => sum + item.sizeBytes, 0);
   if (total > MEDIA_STORE_MAX_TOTAL_BYTES) {
     const victims: string[] = [];
@@ -136,7 +136,7 @@ export function readChatMedia(id: string): { meta: ChatMediaMeta; buffer: Buffer
   }
 }
 
-// Bir sohbetin en yeni medya kayıtlarını döndürür (fotoğraf, video, belge, müzik).
+// Returns the newest media records of a chat (photos, videos, documents, music).
 export function listChatMedia(chatId: string, limit: number): ChatMediaMeta[] {
   const key = chatId.trim();
   if (!key) return [];
@@ -146,7 +146,7 @@ export function listChatMedia(chatId: string, limit: number): ChatMediaMeta[] {
     .slice(0, Math.max(0, limit));
 }
 
-// Tüm kayıtlı dosyaları (en yeni önce) döndürür; panelde dosya listesi için kullanılır.
+// Returns all saved files (newest first); used for the file list in the panel.
 export function listAllChatMedia(): ChatMediaMeta[] {
   return Object.values(readIndex()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }

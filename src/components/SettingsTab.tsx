@@ -106,7 +106,7 @@ export function SettingsTab({
   );
   const [allowLocalEndpoint, setAllowLocalEndpoint] = useState(config.allowLocalEndpoint);
   const [requireOwnApiKey, setRequireOwnApiKey] = useState(config.requireOwnApiKey);
-  // Çağrı ismi: kullanıcı alana dokunmadıkça kaydedilmez; böylece model değişince otomatik ad güncellenir.
+  // Call name: not saved unless the user touches the field, so the automatic name updates when the model changes.
   const [botName, setBotName] = useState(config.botName);
   const [botNameEdited, setBotNameEdited] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(config.autoReplyEnabled);
@@ -145,7 +145,7 @@ export function SettingsTab({
 
   const displayBotName = botName.trim() || config.botName;
 
-  // Anahtar durumu formda seçili sağlayıcıya göre gösterilir (aktif sağlayıcıya göre değil).
+  // Key status is shown based on the provider selected in the form (not the active provider).
   const savedKey = config.providerKeys?.[provider] ?? { hasKey: false, masked: '', source: 'none' as const };
 
   const toggleChatSelected = (chatId: string) => {
@@ -237,7 +237,7 @@ export function SettingsTab({
         sendCooldownMs: Math.max(1, Math.min(sendCooldownSec, 60)) * 1000,
         allowLocalEndpoint,
         requireOwnApiKey,
-        // Yalnızca kullanıcı değiştirdiyse gönderilir. Boş ise otomatik (modelden türetilen) ada döner.
+        // Sent only if the user changed it. If empty, it reverts to the automatic (model-derived) name.
         ...(botNameEdited ? { botName: botName.trim() } : {}),
         autoReplyEnabled,
         autoReplyGroups,

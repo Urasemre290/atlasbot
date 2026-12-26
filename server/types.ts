@@ -16,7 +16,7 @@ export interface MemoryStats {
   fileCount: number;
 }
 
-// Panelde ve WhatsApp'tan kaydedilen dosyaların özeti (indirme ve silme için kimlik içerir).
+// Summary of files saved from the panel and WhatsApp (includes an ID for download and delete).
 export interface MediaFileItem {
   id: string;
   name: string;
@@ -40,9 +40,9 @@ export interface MemoryChatSummary {
 export interface AppConfig {
   provider: AIProviderId;
   baseUrl: string;
-  /** Etkin sağlayıcının anahtarı (apiKeys'ten türetilir). */
+  /** Key of the active provider (derived from apiKeys). */
   apiKey: string;
-  /** Her sağlayıcının kendi anahtarı. */
+  /** Each provider's own key. */
   apiKeys: Partial<Record<AIProviderId, string>>;
   model: string;
   imageModel: string;
@@ -54,9 +54,9 @@ export interface AppConfig {
   allowLocalEndpoint: boolean;
   botActive: boolean;
   requireOwnApiKey: boolean;
-  /** Etkin çağrı ismi: kullanıcı adı varsa o, yoksa seçili modelden türetilir. */
+  /** Effective call name: the user's name if set, otherwise derived from the selected model. */
   botName: string;
-  /** true ise çağrı ismi kullanıcı tarafından verilmiştir ve model değişince değişmez. */
+  /** If true, the call name was given by the user and does not change when the model changes. */
   botNameCustom: boolean;
   autoReplyEnabled: boolean;
   autoReplyGroups: boolean;
@@ -67,7 +67,7 @@ export interface AppConfig {
   memoryLimit: number;
   memoryStoreLimit: number;
   personality: AIPersonality;
-  /** Panelden girilen Tavily Search anahtarı (boşsa TAVILY_API_KEY ortam değişkeni kullanılır). */
+  /** Tavily Search key entered in the panel (if empty, the TAVILY_API_KEY environment variable is used). */
   tavilySearchApiKey: string;
 }
 
@@ -100,7 +100,7 @@ export interface SafeAppConfig {
   hasTavilySearchKey: boolean;
   maskedTavilySearchKey: string;
   tavilySearchKeySource: 'custom' | 'env' | 'none';
-  // Her sağlayıcı için ayrı anahtar durumu (sağlayıcı değişince doğru anahtar gösterilsin diye).
+  // Separate key status for each provider (so the correct key is shown when the provider changes).
   providerKeys: Record<AIProviderId, ProviderKeyStatus>;
 }
 
@@ -157,7 +157,7 @@ export interface WhatsAppStatusSnapshot {
   state: WhatsAppConnectionState;
   qrDataUrl: string | null;
   qrUpdatedAt: string | null;
-  /** Telefon numarasıyla girişte gösterilen 8 karakterli kod (ABCD-EFGH). */
+  /** 8-character code shown when logging in with a phone number (ABCD-EFGH). */
   pairingCode: string | null;
   connectedNumber: string | null;
   connectedName: string | null;

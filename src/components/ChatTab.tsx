@@ -34,7 +34,7 @@ interface SpeechRecognitionInstance {
   onend: (() => void) | null;
 }
 
-// Dosya yükleme kabul edilen biçimler (sunucudaki belge okuyucusuyla aynı).
+// Accepted file formats for upload (same as the server's document reader).
 const ATTACH_ACCEPT = '.pdf,.docx,.odt,.xlsx,.csv,.txt,.md,.json';
 
 function formatBytes(bytes: number): string {
@@ -254,7 +254,7 @@ export function ChatTab({
   const locale = useLocale();
   const speechLang = useSpeechLang();
   const samplePrompts = [t('chatSample1'), t('chatSample2'), t('chatSample3')];
-  // Özel (custom) sağlayıcı anahtarsız da çalışabilir; yalnızca diğer sağlayıcılar anahtar ister.
+  // The custom provider can work without a key; only other providers require a key.
   const needsApiKey = config.provider !== 'ollama' && config.provider !== 'custom' && !config.hasApiKey;
   const isBlocked = !config.botActive || needsApiKey;
   const [input, setInput] = useState('');

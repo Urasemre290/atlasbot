@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { extractText } from 'unpdf';
 
-// Belge okuma ve belge üretme. Hiçbir dosya diske açılmaz/çıkarılmaz; tamamı bellekte işlenir.
+// Document reading and generation. No file is written to or extracted from disk; everything is processed in memory.
 
 export type DocumentFormat = 'pdf' | 'docx' | 'odt' | 'xlsx' | 'csv' | 'txt' | 'md' | 'json';
 export type GeneratedFormat = 'pdf' | 'docx' | 'xlsx' | 'csv' | 'txt' | 'md' | 'json';
@@ -42,9 +42,9 @@ const EXTENSION_FORMAT: Record<string, DocumentFormat> = {
 
 export const SUPPORTED_DOCUMENT_EXTENSIONS = Object.keys(EXTENSION_FORMAT);
 
-// Metin çıkarılacak belgelerin üst sınırı (bayt). Panelden ve WhatsApp'tan gelen dosyalar için ortak.
+// Upper size limit (bytes) for documents to extract text from. Shared by files from the panel and WhatsApp.
 export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
-// Modele gönderilecek en fazla metin (karakter). Daha uzunsa baş kısmı kullanılır ve bunu belirtilir.
+// Maximum text sent to the model (characters). If longer, only the beginning is used and this is noted.
 export const MAX_DOCUMENT_TEXT_CHARS = 60_000;
 
 const GENERATED_MIME: Record<GeneratedFormat, string> = {
@@ -64,7 +64,7 @@ function extensionOf(fileName: string): string {
   return match ? match[1].toLowerCase() : '';
 }
 
-/** Dosya adından (uzantı öncelikli, yoksa MIME türünden) belge biçimini bulur. Desteklenmiyorsa null. */
+/** Determines the document format from the file name (extension first, otherwise MIME type). Returns null if unsupported. */
 export function documentFormatFromName(fileName: string, mimeType: string): DocumentFormat | null {
   const byExt = EXTENSION_FORMAT[extensionOf(fileName)];
   if (byExt) return byExt;
@@ -99,7 +99,7 @@ function decodeXmlEntities(value: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// CSV: hem okuma (xlsx hücrelerini de yazmak için) hem üretme.
+// CSV: both reading (also to write xlsx cells) and generating.
 // ---------------------------------------------------------------------------
 
 export function parseCsv(text: string): string[][] {
@@ -163,7 +163,7 @@ function toCsv(rows: string[][]): string {
 }
 
 // ---------------------------------------------------------------------------
-// XLSX okuma/yazma (ZIP + XML; JSZip ile, ek bağımlılık olmadan).
+// XLSX read/write (ZIP + XML; uses JSZip, no extra dependencies).
 // ---------------------------------------------------------------------------
 
 function columnIndex(ref: string): number {
@@ -305,7 +305,7 @@ async function buildXlsx(rows: string[][]): Promise<Buffer> {
 }
 
 // ---------------------------------------------------------------------------
-// Metin çıkarma (analiz için).
+// Text extraction (for analysis).
 // ---------------------------------------------------------------------------
 
 export async function extractDocumentText(
@@ -353,7 +353,7 @@ export async function extractDocumentText(
 }
 
 // ---------------------------------------------------------------------------
-// Dosya üretme.
+// File generation.
 // ---------------------------------------------------------------------------
 
 function markdownLikeToDocxParagraphs(content: string): Paragraph[] {
@@ -367,8 +367,8 @@ function markdownLikeToDocxParagraphs(content: string): Paragraph[] {
 }
 
 // ---------------------------------------------------------------------------
-// PDF üretme (pdf-lib). Türkçe karakterler için gömülü Noto Sans kullanılır
-// (standart PDF fontları ş, ğ, İ, ı harflerini desteklemez).
+// PDF generation (pdf-lib). The embedded Noto Sans font is used for Turkish characters
+// (standard PDF fonts do not support ş, ğ, İ, ı).
 // ---------------------------------------------------------------------------
 
 const PDF_PAGE_WIDTH = 595.28; // A4
@@ -397,7 +397,7 @@ function loadPdfFonts() {
   return pdfFontCache;
 }
 
-// Fontta karşılığı olmayan karakterler (ör. emoji) "?" ile değiştirilir; PDF bozulmaz.
+// Characters with no glyph in the font (e.g. emoji) "?" are replaced; the PDF is not broken.
 function sanitizePdfText(text: string, probe: { hasGlyphForCodePoint(codePoint: number): boolean }): string {
   return Array.from(text.replace(/\t/g, '    '))
     .map((ch) => {
@@ -413,7 +413,7 @@ function stripInlineMarkdown(text: string): string {
   return text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/`([^`]+)`/g, '$1');
 }
 
-// Metni verilen genişliğe sığacak satırlara böler. Sığmayan uzun kelimeler karakter karakter bölünür.
+// Splits text into lines that fit the given width. Long words that do not fit are split character by character.
 function wrapPdfText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
   const measure = (value: string) => font.widthOfTextAtSize(value, size);
   const lines: string[] = [];
@@ -440,7 +440,7 @@ function wrapPdfText(text: string, font: PDFFont, size: number, maxWidth: number
   return lines;
 }
 
-// Markdown benzeri metni (# başlık, - madde, boş satır) A4 sayfalara yerleştirir.
+// Lays out Markdown-like text (# heading, - bullet, blank line) onto A4 pages.
 async function buildPdf(content: string): Promise<Buffer> {
   const fonts = loadPdfFonts();
   const pdf = await PDFDocument.create();
@@ -509,8 +509,8 @@ async function buildPdf(content: string): Promise<Buffer> {
 }
 
 /**
- * Modelin ürettiği içerikten sohbete gönderilecek dosyayı oluşturur.
- * xlsx ve csv için içerik CSV metnidir; json için geçerli JSON olmalıdır.
+ * Creates the file to send to the chat from the model's generated content.
+ * For xlsx and csv the content is CSV text; for json it must be valid JSON.
  */
 export async function buildGeneratedFile(
   format: string,
@@ -518,11 +518,11 @@ export async function buildGeneratedFile(
   requestedName: string,
 ): Promise<GeneratedFile> {
   if (!(GENERATED_FORMATS as string[]).includes(format)) {
-    throw new Error(`Desteklenmeyen dosya biçimi: ${format}`);
+    throw new Error(`Unsupported file format: ${format}`);
   }
   const fmt = format as GeneratedFormat;
   const text = content.slice(0, 500_000);
-  const fileName = sanitizeFileName(requestedName, 'olusturulan-dosya', fmt);
+  const fileName = sanitizeFileName(requestedName, 'generated-file', fmt);
   let buffer: Buffer;
 
   switch (fmt) {
@@ -538,7 +538,7 @@ export async function buildGeneratedFile(
       buffer = await buildXlsx(parseCsv(text));
       break;
     case 'csv':
-      // Excel'in Türkçe karakterleri doğru okuması için UTF-8 BOM eklenir.
+      // A UTF-8 BOM is added so Excel reads Turkish characters correctly.
       buffer = Buffer.from(`\uFEFF${text}`, 'utf8');
       break;
     case 'json': {
@@ -546,7 +546,7 @@ export async function buildGeneratedFile(
       try {
         pretty = JSON.stringify(JSON.parse(text), null, 2);
       } catch {
-        throw new Error('İçerik geçerli bir JSON değil.');
+        throw new Error('Content is not valid JSON.');
       }
       buffer = Buffer.from(pretty, 'utf8');
       break;

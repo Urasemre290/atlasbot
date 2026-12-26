@@ -32,9 +32,9 @@ export interface IncomingWhatsAppMessage {
   isGroup: boolean;
   isFromMe: boolean;
   rawText: string;
-  /** Mesaj botu numarasıyla (veya LID'iyle) etiketliyor ya da numarasını yazıyor. */
+  /** Message tags the bot's number (or its LID) or writes its number. */
   mentionsBot?: boolean;
-  /** Botun kendi numarası (ve LID'i) rakam olarak; metinden çıkarmak için. */
+  /** The bot's own number (and LID) as digits, for removing it from the text. */
   botDigits?: string[];
   mimeType?: string;
   fileName?: string;
@@ -59,7 +59,7 @@ function extractStatusCode(err: unknown): number | undefined {
   return obj.output?.statusCode ?? obj.statusCode;
 }
 
-// Ülke kodu dahil, 8-15 rakam; başında 0 olamaz.
+// Including country code, 8-15 digits; cannot start with 0.
 export function isValidPairingPhone(digits: string): boolean {
   return /^[1-9]\d{7,14}$/.test(digits);
 }
@@ -111,7 +111,7 @@ function unwrapMessageContent(
   return current;
 }
 
-// Mesajdaki @ etiketlerinin (contextInfo.mentionedJid) numaralarını rakam olarak döndürür.
+// Returns the numbers of the @ mentions in the message (contextInfo.mentionedJid) as digits.
 export function extractMentionedDigits(content: unknown): string[] {
   const digits = new Set<string>();
   if (!content || typeof content !== 'object') return [];
@@ -127,8 +127,8 @@ export function extractMentionedDigits(content: unknown): string[] {
   return [...digits];
 }
 
-// Bot numarası (veya LID'i) etiketlenmişse ya da metinde numara olarak yazılmışsa true.
-// Boşluk, tire, nokta ve parantez yok sayılır: "+90 532 123 45 67" de algılanır.
+// True if the bot number (or LID) is tagged or written as a number in the text.
+// Spaces, dashes, dots and parentheses are ignored: "+90 532 123 45 67" is also detected.
 export function mentionsBotDigits(params: { text: string; mentioned: string[]; botDigits: string[] }): boolean {
   const compact = params.text.replace(/[\s\-().]/g, '');
   return params.botDigits.some((digits) => {
@@ -151,7 +151,7 @@ function extractMessageText(content: UnwrappedMessageContent | null): string {
   ).trim();
 }
 
-// Bir Promise'e zaman aşımı ekler; ağ takılırsa bağlantı akışı sonsuza kadar beklemez.
+// Adds a timeout to a Promise; if the network hangs, the connection flow does not wait forever.
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -167,10 +167,10 @@ export class WhatsAppService {
   private manualClosing = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
-  // Telefon numarasıyla giriş: numara girildiyse bağlantı QR yerine eşleştirme kodu üretir.
+  // Phone number login: if a number is entered, the connection produces a pairing code instead of a QR.
   private pairingPhone: string | null = null;
   private pairingRequested = false;
-  // Bir sonraki gönderimin başlayabileceği en erken an (bekleme süresi sıralaması için).
+  // The earliest time the next send can start (for the wait-time ordering).
   private nextSendSlotAt = 0;
   private sentBotMessageIds = new Set<string>();
   private contactsMap = new Map<string, ContactItem>();
@@ -312,8 +312,8 @@ export class WhatsAppService {
       resolved.startsWith(base + path.sep) &&
       path.basename(resolved) === '.wa_auth'
     ) {
-      // Klasörün kendisi Docker volume bağlama noktası olabilir (silinemez: EBUSY),
-      // bu yüzden yalnızca içeriği silinir.
+      // The folder itself may be a Docker volume mount point (cannot be deleted: EBUSY),
+      // so only its contents are deleted.
       for (const entry of fs.readdirSync(resolved)) {
         fs.rmSync(path.join(resolved, entry), { recursive: true, force: true });
       }
@@ -323,7 +323,7 @@ export class WhatsAppService {
   private async requestPhonePairingCode(sock: WASocket, phone: string): Promise<void> {
     try {
       const raw = await sock.requestPairingCode(phone);
-      // 8 karakterli kodu okunması kolay biçimde gösterir: ABCD-EFGH
+      // Shows the 8-character code in an easy-to-read format: ABCD-EFGH
       const formatted = raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
       this.setStatus({
         state: 'pairing_code_ready',
@@ -338,7 +338,7 @@ export class WhatsAppService {
       const friendlyLog = L('waPairingFailed', { msg: msg.slice(0, 240) });
       const friendly = resolveLogText(friendlyLog) ?? '';
       this.pairingPhone = null;
-      // Soketi kapat; yeni denemede initialize() bu soketin dinleyicilerini temizler.
+      // Close the socket; on the next attempt initialize() clears this socket's listeners.
       this.manualClosing = true;
       this.clearReconnectTimer();
       this.disposeSocket(sock);
@@ -347,8 +347,8 @@ export class WhatsAppService {
     }
   }
 
-  // Soketin dinleyicilerini kaldırıp bağlantıyı kapatır. Eski soketten gelen geç olaylar
-  // (ör. yeniden bağlanma döngüsünü tetikleyen 'close') artık işlenmez.
+  // Removes the socket's listeners and closes the connection. Late events from the old socket
+  // (e.g. the 'close' that triggers the reconnect loop) are no longer processed.
   private disposeSocket(sock: WASocket): void {
     try {
       sock.ev.removeAllListeners('connection.update');
@@ -367,7 +367,7 @@ export class WhatsAppService {
     if (this.initializing) return;
     if (this.status.state === 'connected' && this.sock) return;
 
-    // Yöntem verilmediyse (yeniden bağlanma, sunucu açılışı) mevcut seçim korunur.
+    // If no method is given (reconnect, server start), the current choice is kept.
     if (options?.method === 'qr') {
       this.pairingPhone = null;
     } else if (options?.method === 'phone') {
@@ -431,11 +431,11 @@ export class WhatsAppService {
       sock.ev.on('creds.update', saveCreds);
 
       sock.ev.on('connection.update', async (update) => {
-        // Bu soket artık aktif değilse (yeniden başlatıldı / durduruldu) olayı yok say.
+        // If this socket is no longer active (restarted / stopped), ignore the event.
         if (this.sock !== sock) return;
         const { connection, lastDisconnect, qr } = update;
 
-        // QR olayı, soketin WhatsApp'a açık olduğunu gösterir; eşleştirme kodu bu andan sonra istenir.
+        // The QR event shows the socket is open to WhatsApp; the pairing code is requested after this point.
         if (qr && this.pairingPhone && !sock.authState.creds.registered) {
           if (!this.pairingRequested) {
             this.pairingRequested = true;
@@ -630,7 +630,7 @@ export class WhatsAppService {
           const body = extractMessageText(content);
           const audioMsg = content.audioMessage || null;
 
-          // Bot numarası (ve LID'i): etiketlenmişse ya da numarası yazılmışsa çağrılmış sayılır.
+          // Bot number (and LID): if tagged or its number is written, it counts as called.
           const botDigits = [sock.user?.id, (sock.user as { lid?: string } | undefined)?.lid]
             .filter((jid): jid is string => Boolean(jid))
             .map((jid) => normalizePhone(jidNormalizedUser(jid).split('@')[0] || ''))
@@ -705,7 +705,7 @@ export class WhatsAppService {
             continue;
           }
 
-          // 3. Image / Video: indirilir ve yalnızca bot adı geçtiğinde sunucuda analiz edilir
+          // 3. Image / Video: downloaded and analyzed on the server only when the bot name is mentioned
           const imageMsg = content.imageMessage || null;
           const videoMsg = content.videoMessage || null;
           if (imageMsg || videoMsg) {
@@ -742,7 +742,7 @@ export class WhatsAppService {
             continue;
           }
 
-          // 3b. Belge (PDF, Word, ODT, Excel, CSV, TXT, JSON): indirilir; yalnızca bot adı geçtiğinde analiz edilir
+          // 3b. Document (PDF, Word, ODT, Excel, CSV, TXT, JSON): downloaded; analyzed only when the bot name is mentioned
           const docMsg =
             content.documentMessage ||
             content.documentWithCaptionMessage?.message?.documentMessage ||
@@ -841,7 +841,7 @@ export class WhatsAppService {
     const config = getConfig();
     const cooldownMs = getEffectiveCooldownMs(config);
     if (cooldownMs > 0) {
-      // Bekleme süresi açıkken mesaj reddedilmez: sırası gelene kadar beklenir, sonra gönderilir.
+      // When the wait time is on, messages are not rejected: they wait their turn, then are sent.
       const now = Date.now();
       const slotAt = Math.max(now, this.nextSendSlotAt);
       this.nextSendSlotAt = slotAt + cooldownMs;
@@ -974,7 +974,7 @@ export class WhatsAppService {
       L('waSessionReset'),
       'info',
     );
-    // Otomatik yeniden başlatma yok: kullanıcı QR veya telefon numarasıyla bağlanmayı seçer.
+    // No automatic restart: the user chooses to connect with a QR or phone number.
     this.manualClosing = false;
   }
 
