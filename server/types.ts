@@ -13,6 +13,19 @@ export type AIPersonality = 'friendly' | 'professional' | 'concise' | 'witty';
 export interface MemoryStats {
   chatCount: number;
   messageCount: number;
+  fileCount: number;
+}
+
+// Panelde ve WhatsApp'tan kaydedilen dosyaların özeti (indirme ve silme için kimlik içerir).
+export interface MediaFileItem {
+  id: string;
+  name: string;
+  kind: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  chatId: string;
+  chatName: string;
 }
 
 export interface MemoryChatSummary {
@@ -48,6 +61,7 @@ export interface AppConfig {
   autoReplyEnabled: boolean;
   autoReplyGroups: boolean;
   autoReplyContacts: boolean;
+  replyToAllMessages: boolean;
   voiceRepliesEnabled: boolean;
   memoryEnabled: boolean;
   memoryLimit: number;
@@ -77,6 +91,7 @@ export interface SafeAppConfig {
   autoReplyEnabled: boolean;
   autoReplyGroups: boolean;
   autoReplyContacts: boolean;
+  replyToAllMessages: boolean;
   voiceRepliesEnabled: boolean;
   memoryEnabled: boolean;
   memoryLimit: number;
@@ -85,6 +100,14 @@ export interface SafeAppConfig {
   hasTavilySearchKey: boolean;
   maskedTavilySearchKey: string;
   tavilySearchKeySource: 'custom' | 'env' | 'none';
+  // Her sağlayıcı için ayrı anahtar durumu (sağlayıcı değişince doğru anahtar gösterilsin diye).
+  providerKeys: Record<AIProviderId, ProviderKeyStatus>;
+}
+
+export interface ProviderKeyStatus {
+  hasKey: boolean;
+  masked: string;
+  source: 'custom' | 'env' | 'none';
 }
 
 export interface ChatMemoryMessage {
@@ -169,6 +192,7 @@ export interface ChatMessage {
   pendingActionId?: string;
   toolTrace?: string[];
   isError?: boolean;
+  attachments?: MediaFileItem[];
 }
 
 export interface AuthStateInfo {

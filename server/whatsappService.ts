@@ -16,6 +16,7 @@ import QRCode from 'qrcode';
 import {
   getConfig,
   getContactsWithWhitelist,
+  getEffectiveCooldownMs,
   getStoredContacts,
   normalizePhone,
   saveStoredContacts,
@@ -23,7 +24,7 @@ import {
 import type { ContactItem, WhatsAppStatusSnapshot } from './types.ts';
 
 export interface IncomingWhatsAppMessage {
-  kind: 'text' | 'audio' | 'image' | 'video';
+  kind: 'text' | 'audio' | 'image' | 'video' | 'document';
   remoteJid: string;
   chatName: string;
   senderPhone: string;
@@ -31,7 +32,12 @@ export interface IncomingWhatsAppMessage {
   isGroup: boolean;
   isFromMe: boolean;
   rawText: string;
+  /** Mesaj botu numarasıyla (veya LID'iyle) etiketliyor ya da numarasını yazıyor. */
+  mentionsBot?: boolean;
+  /** Botun kendi numarası (ve LID'i) rakam olarak; metinden çıkarmak için. */
+  botDigits?: string[];
   mimeType?: string;
+  fileName?: string;
   downloadAudio?: () => Promise<Buffer>;
   downloadMedia?: () => Promise<Buffer>;
   quotedMsg: WAMessage;
@@ -53,7 +59,7 @@ function extractStatusCode(err: unknown): number | undefined {
   return obj.output?.statusCode ?? obj.statusCode;
 }
 
-// Ülke kodu dahil, 8-15 rakam; başında 0 olamaz (örn. 905551234567).
+// Ülke kodu dahil, 8-15 rakam; başında 0 olamaz.
 export function isValidPairingPhone(digits: string): boolean {
   return /^[1-9]\d{7,14}$/.test(digits);
 }
@@ -75,8 +81,11 @@ type UnwrappedMessageContent = {
   extendedTextMessage?: { text?: string | null } | null;
   imageMessage?: { caption?: string | null; mimetype?: string | null } | null;
   videoMessage?: { caption?: string | null; mimetype?: string | null; seconds?: number | null } | null;
+  documentMessage?: { caption?: string | null; mimetype?: string | null; fileName?: string | null } | null;
   documentWithCaptionMessage?: {
-    message?: { documentMessage?: { caption?: string | null } | null } | null;
+    message?: {
+      documentMessage?: { caption?: string | null; mimetype?: string | null; fileName?: string | null } | null;
+    } | null;
   } | null;
   audioMessage?: { mimetype?: string | null; ptt?: boolean | null; seconds?: number | null } | null;
   ephemeralMessage?: { message?: UnwrappedMessageContent | null } | null;
@@ -102,6 +111,33 @@ function unwrapMessageContent(
   return current;
 }
 
+// Mesajdaki @ etiketlerinin (contextInfo.mentionedJid) numaralarını rakam olarak döndürür.
+export function extractMentionedDigits(content: unknown): string[] {
+  const digits = new Set<string>();
+  if (!content || typeof content !== 'object') return [];
+  for (const value of Object.values(content as Record<string, unknown>)) {
+    const jids = (value as { contextInfo?: { mentionedJid?: unknown } } | null)?.contextInfo?.mentionedJid;
+    if (!Array.isArray(jids)) continue;
+    for (const jid of jids) {
+      if (typeof jid !== 'string') continue;
+      const d = normalizePhone(jidNormalizedUser(jid).split('@')[0] || '');
+      if (d) digits.add(d);
+    }
+  }
+  return [...digits];
+}
+
+// Bot numarası (veya LID'i) etiketlenmişse ya da metinde numara olarak yazılmışsa true.
+// Boşluk, tire, nokta ve parantez yok sayılır: "+90 532 123 45 67" de algılanır.
+export function mentionsBotDigits(params: { text: string; mentioned: string[]; botDigits: string[] }): boolean {
+  const compact = params.text.replace(/[\s\-().]/g, '');
+  return params.botDigits.some((digits) => {
+    if (!digits) return false;
+    if (params.mentioned.includes(digits)) return true;
+    return new RegExp(`(^|\\D)\\+?${digits}(?!\\d)`).test(compact);
+  });
+}
+
 function extractMessageText(content: UnwrappedMessageContent | null): string {
   if (!content) return '';
   return (
@@ -109,6 +145,7 @@ function extractMessageText(content: UnwrappedMessageContent | null): string {
     content.extendedTextMessage?.text ||
     content.imageMessage?.caption ||
     content.videoMessage?.caption ||
+    content.documentMessage?.caption ||
     content.documentWithCaptionMessage?.message?.documentMessage?.caption ||
     ''
   ).trim();
@@ -133,7 +170,8 @@ export class WhatsAppService {
   // Telefon numarasıyla giriş: numara girildiyse bağlantı QR yerine eşleştirme kodu üretir.
   private pairingPhone: string | null = null;
   private pairingRequested = false;
-  private lastSentAt = 0;
+  // Bir sonraki gönderimin başlayabileceği en erken an (bekleme süresi sıralaması için).
+  private nextSendSlotAt = 0;
   private sentBotMessageIds = new Set<string>();
   private contactsMap = new Map<string, ContactItem>();
   private groupNameCache = new Map<string, string>();
@@ -592,6 +630,17 @@ export class WhatsAppService {
           const body = extractMessageText(content);
           const audioMsg = content.audioMessage || null;
 
+          // Bot numarası (ve LID'i): etiketlenmişse ya da numarası yazılmışsa çağrılmış sayılır.
+          const botDigits = [sock.user?.id, (sock.user as { lid?: string } | undefined)?.lid]
+            .filter((jid): jid is string => Boolean(jid))
+            .map((jid) => normalizePhone(jidNormalizedUser(jid).split('@')[0] || ''))
+            .filter(Boolean);
+          const mentionsBot = mentionsBotDigits({
+            text: body,
+            mentioned: extractMentionedDigits(content),
+            botDigits,
+          });
+
           if (body && body.startsWith('[AI Komuta Merkezi]')) continue;
 
           // 1. Self-Chat Owner Lock (creates editable approval card for text commands)
@@ -673,7 +722,45 @@ export class WhatsAppService {
               isGroup,
               isFromMe,
               rawText: body,
+              mentionsBot,
+              botDigits,
               mimeType,
+              downloadMedia: async () => {
+                const downloaded = await downloadMediaMessage(
+                  msg,
+                  'buffer',
+                  {},
+                  {
+                    logger,
+                    reuploadRequest: sock.updateMediaMessage,
+                  },
+                );
+                return Buffer.isBuffer(downloaded) ? downloaded : Buffer.from(downloaded);
+              },
+              quotedMsg: msg,
+            });
+            continue;
+          }
+
+          // 3b. Belge (PDF, Word, ODT, Excel, CSV, TXT, JSON): indirilir; yalnızca bot adı geçtiğinde analiz edilir
+          const docMsg =
+            content.documentMessage ||
+            content.documentWithCaptionMessage?.message?.documentMessage ||
+            null;
+          if (docMsg) {
+            this.callbacks.onIncomingMessage({
+              kind: 'document',
+              remoteJid,
+              chatName,
+              senderPhone: senderDigits || ownerDigits || '',
+              senderName,
+              isGroup,
+              isFromMe,
+              rawText: body,
+              mentionsBot,
+              botDigits,
+              mimeType: docMsg.mimetype || 'application/octet-stream',
+              fileName: docMsg.fileName || '',
               downloadMedia: async () => {
                 const downloaded = await downloadMediaMessage(
                   msg,
@@ -703,6 +790,8 @@ export class WhatsAppService {
             isGroup,
             isFromMe,
             rawText: body,
+            mentionsBot,
+            botDigits,
             quotedMsg: msg,
           });
         }
@@ -750,10 +839,18 @@ export class WhatsAppService {
     }
 
     const config = getConfig();
-    const elapsed = Date.now() - this.lastSentAt;
-    if (this.lastSentAt > 0 && elapsed < config.sendCooldownMs) {
-      const waitSec = Math.ceil((config.sendCooldownMs - elapsed) / 1000);
-      throw new AppError('waCooldown', { sec: waitSec });
+    const cooldownMs = getEffectiveCooldownMs(config);
+    if (cooldownMs > 0) {
+      // Bekleme süresi açıkken mesaj reddedilmez: sırası gelene kadar beklenir, sonra gönderilir.
+      const now = Date.now();
+      const slotAt = Math.max(now, this.nextSendSlotAt);
+      this.nextSendSlotAt = slotAt + cooldownMs;
+      if (slotAt > now) {
+        await new Promise<void>((resolve) => setTimeout(resolve, slotAt - now));
+      }
+      if (!this.sock || this.status.state !== 'connected') {
+        throw new AppError('waNotActive');
+      }
     }
 
     const jid = toWaJid(contactId);
@@ -766,7 +863,6 @@ export class WhatsAppService {
     if (sent?.key?.id) {
       this.rememberSentId(sent.key.id);
     }
-    this.lastSentAt = Date.now();
   }
 
   public async replyToMessage(
@@ -778,6 +874,28 @@ export class WhatsAppService {
     const sent = await this.sock.sendMessage(
       remoteJid,
       { text: messageText },
+      quotedMsg ? { quoted: quotedMsg } : undefined,
+    );
+    if (sent?.key?.id) {
+      this.rememberSentId(sent.key.id);
+    }
+  }
+
+  public async sendDocumentReply(
+    remoteJid: string,
+    file: { buffer: Buffer; mimeType: string; fileName: string },
+    caption: string,
+    quotedMsg?: WAMessage,
+  ): Promise<void> {
+    if (!this.sock || this.status.state !== 'connected') throw new AppError('waNotActive');
+    const sent = await this.sock.sendMessage(
+      remoteJid,
+      {
+        document: file.buffer,
+        mimetype: file.mimeType,
+        fileName: file.fileName,
+        caption: caption || undefined,
+      },
       quotedMsg ? { quoted: quotedMsg } : undefined,
     );
     if (sent?.key?.id) {

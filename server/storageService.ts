@@ -1,3 +1,9 @@
+import {
+  deleteAllChatMedia,
+  deleteChatMediaFiles,
+  deleteChatMediaForChat,
+  listAllChatMedia,
+} from './mediaStore.ts';
 import { recoverLegacyLogText, resolveLogText, st, type LogText } from './i18n.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -11,6 +17,7 @@ import type {
   ContactItem,
   MemoryChatSummary,
   MemoryStats,
+  ProviderKeyStatus,
   SafeAppConfig,
 } from './types.ts';
 
@@ -92,7 +99,8 @@ export const PROVIDER_PRESETS: Record<
     },
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: '',
-    requiresKey: true,
+    // Yerel/özel uç noktaların (LM Studio, vLLM vb.) çoğu anahtar istemez; anahtar yoksa istek anahtarsız gönderilir.
+    requiresKey: false,
     keyUrl: '',
     models: [],
   },
@@ -173,6 +181,7 @@ const DEFAULT_CONFIG: AppConfig = {
   autoReplyEnabled: true,
   autoReplyGroups: true,
   autoReplyContacts: true,
+  replyToAllMessages: false,
   voiceRepliesEnabled: true,
   memoryEnabled: true,
   memoryLimit: 20,
@@ -186,6 +195,9 @@ function ensureDir(dirPath: string): void {
   }
 }
 
+// Ayrıştırılmış JSON önbelleği: dosya değişmediyse (mtime + boyut) yeniden okunmaz, ayrıştırılmaz.
+const jsonCache = new Map<string, { mtimeMs: number; size: number; value: unknown }>();
+
 function atomicWriteJson(filePath: string, data: unknown): void {
   ensureDir(path.dirname(filePath));
   const resolved = path.resolve(filePath);
@@ -195,6 +207,7 @@ function atomicWriteJson(filePath: string, data: unknown): void {
   const tmpPath = `${resolved}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, resolved);
+  jsonCache.delete(resolved);
 }
 
 function readJsonOrInit<T>(filePath: string, fallback: T): T {
@@ -204,8 +217,16 @@ function readJsonOrInit<T>(filePath: string, fallback: T): T {
     return fallback;
   }
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return JSON.parse(raw) as T;
+    const resolved = path.resolve(filePath);
+    const stat = fs.statSync(resolved);
+    const cached = jsonCache.get(resolved);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.value as T;
+    }
+    const raw = fs.readFileSync(resolved, 'utf8');
+    const value = JSON.parse(raw) as T;
+    jsonCache.set(resolved, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+    return value;
   } catch {
     // Bozuk dosyayı sessizce silmek yerine yedekle (veri kaybı olmasın).
     try {
@@ -255,9 +276,22 @@ export function maskApiKey(key: string): string {
   return `${trimmed.slice(0, 6)}••••••••••${trimmed.slice(-2)}`;
 }
 
+/**
+ * Yapıştırılan anahtarı temizler: boşlukları, çevreleyen tırnakları ve "Bearer " önekini kaldırır.
+ * (.env dosyasından veya dokümandan kopyalanan anahtarlarda sık görülür.)
+ */
+export function cleanApiKey(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^export\s+[A-Z_]+=/, '')
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/^bearer\s+/i, '')
+    .trim();
+}
+
 export function getEnvApiKeyForProvider(provider: AIProviderId): string {
   const clean = (v?: string) => {
-    const t = (v || '').trim();
+    const t = cleanApiKey(v || '');
     if (!t || t.startsWith('MY_')) return '';
     return t;
   };
@@ -347,6 +381,8 @@ export function getConfig(): AppConfig {
       typeof stored.autoReplyGroups === 'boolean' ? stored.autoReplyGroups : true,
     autoReplyContacts:
       typeof stored.autoReplyContacts === 'boolean' ? stored.autoReplyContacts : true,
+    replyToAllMessages:
+      typeof stored.replyToAllMessages === 'boolean' ? stored.replyToAllMessages : false,
     voiceRepliesEnabled:
       typeof stored.voiceRepliesEnabled === 'boolean' ? stored.voiceRepliesEnabled : true,
     memoryEnabled: typeof stored.memoryEnabled === 'boolean' ? stored.memoryEnabled : true,
@@ -366,23 +402,49 @@ export function getConfig(): AppConfig {
   };
 }
 
-export function getEffectiveApiKey(config: AppConfig): {
-  key: string;
-  source: 'custom' | 'env' | 'none';
-} {
-  if (config.apiKey.trim()) {
-    return { key: config.apiKey.trim(), source: 'custom' };
+// Bekleme süresi yalnızca "Owner lock" (Self-Chat) açıkken uygulanır.
+// Kapalıyken yanıtlar bekletilmeden hemen gider.
+export function getEffectiveCooldownMs(config: Pick<AppConfig, 'selfChatEnabled' | 'sendCooldownMs'>): number {
+  return config.selfChatEnabled ? config.sendCooldownMs : 0;
+}
+
+export type ApiKeyResolution = { key: string; source: 'custom' | 'env' | 'none' };
+
+// Belirli bir sağlayıcının anahtarını çözer: önce o sağlayıcı için kaydedilen anahtar, sonra ortam değişkeni.
+export function getApiKeyForProvider(config: AppConfig, provider: AIProviderId): ApiKeyResolution {
+  const typed = cleanApiKey(config.apiKeys?.[provider] || '');
+  if (typed) {
+    return { key: typed, source: 'custom' };
   }
   if (!config.requireOwnApiKey) {
-    const envKey = getEnvApiKeyForProvider(config.provider);
+    const envKey = getEnvApiKeyForProvider(provider);
     if (envKey) {
       return { key: envKey, source: 'env' };
     }
   }
-  if (config.provider === 'ollama') {
+  if (provider === 'ollama') {
     return { key: 'ollama', source: 'none' };
   }
   return { key: '', source: 'none' };
+}
+
+// Etkin (aktif) sağlayıcının anahtarı.
+export function getEffectiveApiKey(config: AppConfig): ApiKeyResolution {
+  return getApiKeyForProvider(config, config.provider);
+}
+
+function buildProviderKeyStatus(config: AppConfig): Record<AIProviderId, ProviderKeyStatus> {
+  const result = {} as Record<AIProviderId, ProviderKeyStatus>;
+  for (const id of Object.keys(PROVIDER_PRESETS) as AIProviderId[]) {
+    const resolved = getApiKeyForProvider(config, id);
+    const hasKey = resolved.source !== 'none';
+    result[id] = {
+      hasKey,
+      masked: hasKey ? maskApiKey(resolved.key) : '',
+      source: resolved.source,
+    };
+  }
+  return result;
 }
 
 export function getSafeConfig(): SafeAppConfig {
@@ -410,6 +472,7 @@ export function getSafeConfig(): SafeAppConfig {
     autoReplyEnabled: config.autoReplyEnabled,
     autoReplyGroups: config.autoReplyGroups,
     autoReplyContacts: config.autoReplyContacts,
+    replyToAllMessages: config.replyToAllMessages,
     voiceRepliesEnabled: config.voiceRepliesEnabled,
     memoryEnabled: config.memoryEnabled,
     memoryLimit: config.memoryLimit,
@@ -418,6 +481,7 @@ export function getSafeConfig(): SafeAppConfig {
     hasTavilySearchKey: tavilyKey.key.length > 0,
     maskedTavilySearchKey: tavilyKey.key ? maskApiKey(tavilyKey.key) : '',
     tavilySearchKeySource: tavilyKey.source,
+    providerKeys: buildProviderKeyStatus(config),
   };
 }
 
@@ -463,6 +527,14 @@ const DASHBOARD_HOST_HINTS: Array<{ match: (host: string, pathname: string) => b
   },
 ];
 
+/**
+ * Kullanıcı tam uç nokta yapıştırırsa (".../v1/chat/completions") SDK yolu ikinci kez ekler ve 404 alınır.
+ * Bu yüzden sondaki "/chat/completions" kısmı otomatik kaldırılır.
+ */
+export function stripCompletionsSuffix(rawUrl: string): string {
+  return rawUrl.trim().replace(/\/chat\/completions\/?$/i, '');
+}
+
 export function validateEndpointUrl(rawUrl: string, allowLocal: boolean): { ok: boolean; error?: string; url?: string } {
   let parsed: URL;
   try {
@@ -503,14 +575,18 @@ export function validateEndpointUrl(rawUrl: string, allowLocal: boolean): { ok: 
     return { ok: true, url: parsed.toString() };
   }
 
-  // Block RFC1918 private networks unless explicitly local loopback Ollama
-  if (
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-    /^0\./.test(host)
-  ) {
+  if (/^0\./.test(host)) {
     return { ok: false, error: st('privateNetwork') };
+  }
+
+  // Özel ağdaki (LAN) sunucular, yalnızca "yerel uç noktaya izin ver" açıkken kabul edilir.
+  const isLanAddress =
+    /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  if (isLanAddress) {
+    if (!allowLocal) {
+      return { ok: false, error: st('privateNetwork') };
+    }
+    return { ok: true, url: parsed.toString() };
   }
 
   if (parsed.protocol !== 'https:') {
@@ -525,6 +601,7 @@ export function updateConfig(patch: {
   baseUrl?: string;
   apiKey?: string;
   clearApiKey?: boolean;
+  clearApiKeyFor?: AIProviderId;
   model?: string;
   imageModel?: string;
   systemPrompt?: string;
@@ -539,6 +616,7 @@ export function updateConfig(patch: {
   autoReplyEnabled?: boolean;
   autoReplyGroups?: boolean;
   autoReplyContacts?: boolean;
+  replyToAllMessages?: boolean;
   voiceRepliesEnabled?: boolean;
   memoryEnabled?: boolean;
   memoryLimit?: number;
@@ -560,7 +638,7 @@ export function updateConfig(patch: {
 
   let nextBaseUrl =
     typeof patch.baseUrl === 'string' && patch.baseUrl.trim()
-      ? patch.baseUrl.trim()
+      ? stripCompletionsSuffix(patch.baseUrl)
       : patch.provider && patch.provider !== current.provider
         ? PROVIDER_PRESETS[nextProvider].baseUrl
         : current.baseUrl;
@@ -583,10 +661,15 @@ export function updateConfig(patch: {
   }
 
   const nextApiKeys: Partial<Record<AIProviderId, string>> = { ...current.apiKeys };
+  // Anahtar temizleme, formda seçili olan sağlayıcıya uygulanır (aktif sağlayıcıya değil).
+  const clearTarget: AIProviderId =
+    patch.clearApiKeyFor && patch.clearApiKeyFor in PROVIDER_PRESETS
+      ? patch.clearApiKeyFor
+      : nextProvider;
   if (patch.clearApiKey) {
-    delete nextApiKeys[nextProvider];
-  } else if (typeof patch.apiKey === 'string' && patch.apiKey.trim() && !patch.apiKey.includes('••••')) {
-    nextApiKeys[nextProvider] = patch.apiKey.trim();
+    delete nextApiKeys[clearTarget];
+  } else if (typeof patch.apiKey === 'string' && cleanApiKey(patch.apiKey) && !patch.apiKey.includes('••••')) {
+    nextApiKeys[nextProvider] = cleanApiKey(patch.apiKey);
   }
   const nextApiKey = nextApiKeys[nextProvider] || '';
 
@@ -642,6 +725,10 @@ export function updateConfig(patch: {
       typeof patch.autoReplyContacts === 'boolean'
         ? patch.autoReplyContacts
         : current.autoReplyContacts,
+    replyToAllMessages:
+      typeof patch.replyToAllMessages === 'boolean'
+        ? patch.replyToAllMessages
+        : current.replyToAllMessages,
     voiceRepliesEnabled:
       typeof patch.voiceRepliesEnabled === 'boolean'
         ? patch.voiceRepliesEnabled
@@ -804,6 +891,9 @@ interface StoredMemoryMessage {
   content: string;
   senderName?: string;
   timestamp: string;
+  mediaId?: string;
+  mediaKind?: string;
+  mediaName?: string;
 }
 
 type StoredMemoryStore = Record<string, StoredMemoryMessage[]>;
@@ -875,6 +965,7 @@ export function appendChatMemory(
   content: string,
   senderName?: string,
   meta?: { name?: string; isGroup?: boolean },
+  media?: { id: string; kind: string; name: string },
 ): void {
   const key = chatId.trim();
   const cleanContent = content.trim().slice(0, 2000);
@@ -889,6 +980,7 @@ export function appendChatMemory(
     content: cleanContent,
     ...(senderName && senderName.trim() ? { senderName: senderName.trim().slice(0, 60) } : {}),
     timestamp: new Date().toISOString(),
+    ...(media ? { mediaId: media.id, mediaKind: media.kind, mediaName: media.name.slice(0, 120) } : {}),
   });
   const storeLimit = getConfig().memoryStoreLimit;
   store[key] = storeLimit > 0 ? existing.slice(-storeLimit) : existing;
@@ -912,6 +1004,7 @@ export function deleteChatMemory(chatId: string): boolean {
   const metaStore = readMemoryMetaStore();
   const existed = key in store || key in metaStore;
   if (!existed) return false;
+  deleteChatMediaForChat(key);
   delete store[key];
   delete metaStore[key];
   atomicWriteJson(MEMORY_FILE, store);
@@ -920,6 +1013,7 @@ export function deleteChatMemory(chatId: string): boolean {
 }
 
 export function clearAllChatMemory(): void {
+  deleteAllChatMedia();
   atomicWriteJson(MEMORY_FILE, {});
   atomicWriteJson(MEMORY_META_FILE, {});
 }
@@ -959,6 +1053,7 @@ export function getChatMemoryMessages(chatId: string): ChatMemoryMessage[] {
       content: item.content,
       ...(item.senderName ? { senderName: item.senderName } : {}),
       timestamp: item.timestamp,
+      ...(item.mediaId ? { mediaId: item.mediaId, mediaKind: item.mediaKind, mediaName: item.mediaName } : {}),
     }));
 }
 
@@ -976,6 +1071,11 @@ export function deleteChatMemoryMessages(chatId: string, ids: string[]): number 
   const kept = list.filter((item) => !(item && item.id && wanted.has(item.id)));
   const removed = list.length - kept.length;
   if (removed === 0) return 0;
+  deleteChatMediaFiles(
+    list
+      .filter((item) => item && item.id && wanted.has(item.id) && item.mediaId)
+      .map((item) => item.mediaId as string),
+  );
 
   if (kept.length === 0) {
     delete store[key];
@@ -998,7 +1098,7 @@ export function getMemoryStats(): MemoryStats {
       messageCount += list.length;
     }
   }
-  return { chatCount, messageCount };
+  return { chatCount, messageCount, fileCount: listAllChatMedia().length };
 }
 
 export function getMemoryChatSummaries(): MemoryChatSummary[] {

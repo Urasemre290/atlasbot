@@ -19,6 +19,25 @@ import {
   transcribeAudioMessage,
 } from './server/aiService.ts';
 import {
+  analyzeChatMedia,
+  loadChatDocumentContext,
+  type ChatDocumentContext,
+  type MediaListItem,
+  type MediaTools,
+} from './server/aiService.ts';
+import { documentFormatFromName, DOCUMENT_MIME, type GeneratedFile } from './server/documentService.ts';
+import {
+  deleteChatMediaFiles,
+  getChatMediaMeta,
+  listAllChatMedia,
+  listChatMedia,
+  MEDIA_SAVE_MAX_FILE_BYTES,
+  readChatMedia,
+  saveChatMedia,
+  type ChatMediaKind,
+  type ChatMediaMeta,
+} from './server/mediaStore.ts';
+import {
   addManualContact,
   appendChatMemory,
   appendLog,
@@ -27,6 +46,7 @@ import {
   getChatMemoryMessages,
   getConfig,
   getContactsWithWhitelist,
+  getEffectiveCooldownMs,
   getLogs,
   getMemoryChatSummaries,
   getMemoryStats,
@@ -50,6 +70,7 @@ import type {
   AuditLogEntry,
   ChatMessage,
   ContactItem,
+  MediaFileItem,
   PendingAction,
 } from './server/types.ts';
 import {
@@ -57,7 +78,7 @@ import {
   WhatsAppService,
   type IncomingWhatsAppMessage,
 } from './server/whatsappService.ts';
-import { AppError, L, onUiLanguageChange, setUiLanguage, st, type LogText } from './server/i18n.ts';
+import { AppError, L, normalizeLanguage, onUiLanguageChange, setUiLanguage, st, type LogText } from './server/i18n.ts';
 
 initStorage();
 
@@ -103,6 +124,22 @@ onUiLanguageChange(() => {
 
 // Per-chat cooldown map for wake-word auto-replies
 const wakeWordLastReplyAt = new Map<string, number>();
+
+// Self-chat komutları arasında bekleme süresi kadar aralık bırakılır.
+// Aralık dolmadan gelen komut reddedilmez; sırası gelince işlenir.
+let nextSelfChatSlotAt = 0;
+async function runPacedSelfChatCommand(commandText: string): Promise<void> {
+  const cooldownMs = getEffectiveCooldownMs(getConfig());
+  if (cooldownMs > 0) {
+    const now = Date.now();
+    const slotAt = Math.max(now, nextSelfChatSlotAt);
+    nextSelfChatSlotAt = slotAt + cooldownMs;
+    if (slotAt > now) {
+      await new Promise<void>((resolve) => setTimeout(resolve, slotAt - now));
+    }
+  }
+  await processIncomingCommand(commandText, 'self-chat');
+}
 
 const app = express();
 app.disable('x-powered-by');
@@ -223,20 +260,215 @@ const whatsapp = new WhatsAppService({
     });
   },
   onSelfChatCommand: (commandText) => {
-    void processIncomingCommand(commandText, 'self-chat');
+    void runPacedSelfChatCommand(commandText);
   },
   onIncomingMessage: (event) => {
     void handleIncomingWhatsAppMessage(event);
   },
 });
 
-function emitMemoryUpdated(): { stats: ReturnType<typeof getMemoryStats>; chats: ReturnType<typeof getMemoryChatSummaries> } {
+// Panelden yüklenen dosyalar bu sabit kimlikle saklanır (WhatsApp sohbetlerinden ayrı tutulur).
+const WEB_CHAT_ID = 'web-panel';
+
+function mediaItemFor(meta: ChatMediaMeta, chatNames?: Map<string, string>): MediaFileItem {
+  const chatName =
+    meta.chatId === WEB_CHAT_ID
+      ? st('webPanelChatName')
+      : (chatNames?.get(meta.chatId) ?? getMemoryChatSummaries().find((c) => c.chatId === meta.chatId)?.name) ||
+        meta.chatId;
+  return {
+    id: meta.id,
+    name: meta.fileName,
+    kind: meta.kind,
+    mimeType: meta.mimeType,
+    sizeBytes: meta.sizeBytes,
+    createdAt: meta.createdAt,
+    chatId: meta.chatId,
+    chatName,
+  };
+}
+
+function listMediaFiles(): MediaFileItem[] {
+  const chatNames = new Map(getMemoryChatSummaries().map((c) => [c.chatId, c.name] as const));
+  return listAllChatMedia().map((meta) => mediaItemFor(meta, chatNames));
+}
+
+function emitMemoryUpdated(): {
+  stats: ReturnType<typeof getMemoryStats>;
+  chats: ReturnType<typeof getMemoryChatSummaries>;
+  files: MediaFileItem[];
+} {
   const payload = {
     stats: getMemoryStats(),
     chats: getMemoryChatSummaries(),
+    files: listMediaFiles(),
   };
   io.to('authenticated').emit('memory:updated', payload);
   return payload;
+}
+
+// AI'nin oluşturduğu dosyaları kaydeder ve WhatsApp sohbetine gönderir.
+async function sendGeneratedFiles(
+  remoteJid: string,
+  files: GeneratedFile[],
+  quotedMsg: IncomingWhatsAppMessage['quotedMsg'],
+  chatMeta: { name: string; isGroup: boolean },
+  memoryEnabled: boolean,
+): Promise<void> {
+  for (const file of files) {
+    const saved = saveChatMedia({
+      chatId: remoteJid,
+      kind: 'document',
+      mimeType: file.mimeType,
+      fileName: file.fileName,
+      buffer: file.buffer,
+    });
+    if (memoryEnabled) {
+      appendChatMemory(
+        remoteJid,
+        'assistant',
+        `${st('docMsgTag')} ${file.fileName}`,
+        undefined,
+        chatMeta,
+        saved ? { id: saved.id, kind: saved.kind, name: saved.fileName } : undefined,
+      );
+      emitMemoryUpdated();
+    }
+    try {
+      await whatsapp.sendDocumentReply(remoteJid, file, '', quotedMsg);
+    } catch (err) {
+      recordAndEmitLog({
+        source: 'system',
+        provider: getSafeConfig().provider,
+        model: getSafeConfig().model,
+        command: file.fileName,
+        contactName: chatMeta.name,
+        status: 'error',
+        errorDetail: err instanceof Error ? err.message : st('messageSendFailed'),
+      });
+    }
+  }
+}
+
+// Panelde en son yüklenen (aktif) belge. Sonraki mesajlar bu belgenin metnini bağlam olarak kullanır.
+let activeWebDocumentId: string | null = null;
+
+// Panelde seçilen dosya ile yapılan sohbet: dosya kaydedilir, metni çıkarılır ve yanıt üretilir.
+async function processWebAttachmentChat(
+  message: string,
+  mediaId: string,
+): Promise<{ userMsg: ChatMessage; assistantMsg: ChatMessage; actions: PendingAction[] } | null> {
+  const meta = getChatMediaMeta(mediaId);
+  if (!meta || meta.chatId !== WEB_CHAT_ID || meta.kind !== 'document') return null;
+  activeWebDocumentId = mediaId;
+
+  const prompt = message || 'Briefly describe this document.';
+  const userMsg: ChatMessage = {
+    id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+    role: 'user',
+    content: message || meta.fileName,
+    timestamp: new Date().toISOString(),
+    source: 'web',
+    attachments: [mediaItemFor(meta)],
+  };
+  chatMessages.push(userMsg);
+  io.to('authenticated').emit('chat:message', userMsg);
+
+  const history = chatMessages
+    .slice(0, -1)
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.isError)
+    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+
+  let assistantMsg: ChatMessage;
+  const safeCfg = getSafeConfig();
+  if (!safeCfg.botActive) {
+    assistantMsg = {
+      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+      role: 'assistant',
+      content: st('botPausedReply'),
+      timestamp: new Date().toISOString(),
+      source: 'web',
+      isError: true,
+    };
+  } else {
+    try {
+      const result = await generateMediaWakeWordReply({
+        kind: 'document',
+        mimeType: meta.mimeType,
+        fileName: meta.fileName,
+        loadMedia: async () => {
+          const stored = readChatMedia(mediaId);
+          if (!stored) throw new MediaError(st('mediaNotFound'));
+          return stored.buffer;
+        },
+        prompt,
+        senderName: 'Panel',
+        isGroup: false,
+        history,
+      });
+      const createdFiles = result.files
+        .map((file) =>
+          saveChatMedia({
+            chatId: WEB_CHAT_ID,
+            kind: 'document',
+            mimeType: file.mimeType,
+            fileName: file.fileName,
+            buffer: file.buffer,
+          }),
+        )
+        .filter((item): item is ChatMediaMeta => item !== null);
+      assistantMsg = {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        role: 'assistant',
+        content: result.reply,
+        timestamp: new Date().toISOString(),
+        source: 'web',
+        attachments: createdFiles.map((item) => mediaItemFor(item)),
+      };
+      recordAndEmitLog({
+        source: 'web',
+        provider: result.provider,
+        model: result.model,
+        command: `${meta.fileName}: ${prompt}`,
+        status: 'approved_sent',
+        messageText: result.reply,
+      });
+    } catch (err) {
+      const friendly = err instanceof MediaError ? err.message : formatAiError(err);
+      assistantMsg = {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        role: 'assistant',
+        content: friendly,
+        timestamp: new Date().toISOString(),
+        source: 'web',
+        isError: true,
+      };
+      recordAndEmitLog({
+        source: 'web',
+        provider: safeCfg.provider,
+        model: safeCfg.model,
+        command: `${meta.fileName}: ${prompt}`,
+        status: 'error',
+        errorDetail: friendly,
+      });
+    }
+  }
+
+  chatMessages.push(assistantMsg);
+  if (chatMessages.length > 100) chatMessages.splice(0, chatMessages.length - 100);
+  io.to('authenticated').emit('chat:message', assistantMsg);
+  emitMemoryUpdated();
+  return { userMsg, assistantMsg, actions: [] };
+}
+
+// Etiket ve bot numarası metinden çıkarılır; kalan metin istem olur (boşsa "Merhaba").
+function stripBotMention(text: string, botDigits: string[]): string {
+  let out = text.replace(/@\d{5,}/g, ' ');
+  for (const digits of botDigits) {
+    // Numara arasına boşluk/tire konabilir; daha uzun bir numaranın parçası olarak eşleşmez.
+    if (digits) out = out.replace(new RegExp(`\\+?${digits.split('').join('[\\s\\-().]*')}(?!\\d)`, 'g'), ' ');
+  }
+  return out.replace(/\s+/g, ' ').trim() || 'Merhaba';
 }
 
 async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Promise<void> {
@@ -247,13 +479,47 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
   const chatMeta = { name: event.chatName, isGroup: event.isGroup };
   let messageText = event.rawText.trim();
   const isVoice = event.kind === 'audio';
-  const mediaKind = event.kind === 'image' || event.kind === 'video' ? event.kind : null;
-  const mediaTag = mediaKind === 'image' ? st('imageMsgTag') : mediaKind === 'video' ? st('videoMsgTag') : '';
+  const mediaKind: ChatMediaKind | null =
+    event.kind === 'image' || event.kind === 'video' || event.kind === 'document'
+      ? event.kind
+      : null;
+  const mediaTag = mediaKind
+    ? st(
+        mediaKind === 'image'
+          ? 'imageMsgTag'
+          : mediaKind === 'video'
+            ? 'videoMsgTag'
+            : mediaKind === 'document'
+              ? 'docMsgTag'
+              : 'musicMsgTag',
+      )
+    : '';
+
+  // Sessiz çıkışların nedenini log panelinde göstermek için ses akışına özel yardımcı.
+  const logVoiceSkip = (reason: LogText): void => {
+    recordAndEmitLog({
+      source: 'system',
+      provider: safeCfg.provider,
+      model: safeCfg.model,
+      command: L('voiceSkippedCommand', { prefix: L(event.isGroup ? 'cmdGroupVoice' : 'cmdPersonVoice') }),
+      contactName: event.senderName,
+      phoneNumber: event.senderPhone,
+      status: 'info',
+      errorDetail: reason,
+    });
+  };
 
   if (isVoice) {
-    if (!cfg.voiceRepliesEnabled || !event.downloadAudio) return;
+    if (!event.downloadAudio) return;
     const preset = PROVIDER_PRESETS[safeCfg.provider];
-    if (preset.requiresKey && !safeCfg.hasApiKey) return;
+    if (!cfg.voiceRepliesEnabled) {
+      logVoiceSkip(L('voiceSkipDisabled'));
+      return;
+    }
+    if (preset.requiresKey && !safeCfg.hasApiKey) {
+      logVoiceSkip(L('voiceSkipNoKey'));
+      return;
+    }
     if (!supportsVoiceTranscription(safeCfg.provider)) {
       recordAndEmitLog({
         source: 'system',
@@ -275,7 +541,10 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
         mimeType: event.mimeType || 'audio/ogg; codecs=opus',
       });
       messageText = transcribed.text.trim();
-      if (!messageText) return;
+      if (!messageText) {
+        logVoiceSkip(L('voiceSkipEmpty'));
+        return;
+      }
     } catch (err) {
       const friendly = aiErrorLog(err);
       recordAndEmitLog({
@@ -294,25 +563,65 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
     }
   }
 
-  if (!messageText) return;
+  if (!messageText && !mediaKind) return;
 
   // Read prior history BEFORE appending current message so it isn't duplicated in the prompt
   const priorHistory = cfg.memoryEnabled ? getChatMemory(event.remoteJid, cfg.memoryLimit) : [];
   const storedContent = isVoice
     ? `${st('voiceMsgTag')} ${messageText}`
     : mediaKind
-      ? `${mediaTag} ${messageText}`
+      ? `${mediaTag}${event.fileName ? ` ${event.fileName}` : ''} ${messageText}`
       : messageText;
   const kindLogTag: string | LogText = isVoice
     ? L('cmdVoiceTag')
     : mediaKind
-      ? L('logMediaSuffix', { tag: L(mediaKind === 'image' ? 'imageMsgTag' : 'videoMsgTag') })
+      ? L('logMediaSuffix', {
+          tag: L(
+            mediaKind === 'image'
+              ? 'imageMsgTag'
+              : mediaKind === 'video'
+                ? 'videoMsgTag'
+                : mediaKind === 'document'
+                  ? 'docMsgTag'
+                  : 'musicMsgTag',
+          ),
+        })
       : '';
   const senderLabel = event.isGroup ? event.senderName : event.isFromMe ? 'Ben' : undefined;
 
+  // Medya bellek açıksa diske kaydedilir; yanıt gerekirse aynı indirilmiş veriyi kullanır.
+  let mediaLoad: Promise<Buffer> | null = null;
+  const loadEventMedia = (): Promise<Buffer> => {
+    if (!event.downloadMedia) return Promise.reject(new MediaError(st('mediaDownloadFailed')));
+    if (!mediaLoad) mediaLoad = event.downloadMedia();
+    return mediaLoad;
+  };
+  let savedMedia: ChatMediaMeta | null = null;
+  if (mediaKind && cfg.memoryEnabled && event.downloadMedia) {
+    try {
+      savedMedia = saveChatMedia({
+        chatId: event.remoteJid,
+        kind: mediaKind,
+        mimeType: event.mimeType || '',
+        fileName: event.fileName || mediaKind,
+        buffer: await loadEventMedia(),
+      });
+    } catch {
+      // İndirme veya kayıt hatasında sohbet akışı durmaz.
+      savedMedia = null;
+    }
+  }
+
   // Always remember EVERY text & transcribed voice message in groups and private chats when memory is enabled
   if (cfg.memoryEnabled) {
-    appendChatMemory(event.remoteJid, 'user', storedContent, senderLabel, chatMeta);
+    appendChatMemory(
+      event.remoteJid,
+      'user',
+      storedContent,
+      senderLabel,
+      chatMeta,
+      savedMedia ? { id: savedMedia.id, kind: savedMedia.kind, name: savedMedia.fileName } : undefined,
+    );
     emitMemoryUpdated();
   }
 
@@ -325,7 +634,21 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
   const wakeMatch = isVoice
     ? matchesWakeWordAtStart(messageText, cfg.botName)
     : matchesWakeWord(messageText, cfg.botName);
-  if (!wakeMatch.matched) return;
+  // Riskli mod: ad anılmasa da gelen düz metin mesajına cevap ver. Bot'un kendi mesajları ve ses/medya hariç.
+  const riskyMatch =
+    !wakeMatch.matched && cfg.replyToAllMessages && !isVoice && !mediaKind && !event.isFromMe && messageText.trim()
+      ? { matched: true, cleanedPrompt: messageText.trim() }
+      : null;
+  // Etiketleme: bot numarası @ ile ya da numara yazılarak anıldıysa ad geçmese de çağrılmış sayılır.
+  const mentionMatch =
+    !wakeMatch.matched && !isVoice && event.mentionsBot
+      ? { matched: true, cleanedPrompt: stripBotMention(messageText, event.botDigits ?? []) }
+      : null;
+  const effectiveMatch = wakeMatch.matched ? wakeMatch : (mentionMatch ?? riskyMatch);
+  if (!effectiveMatch) {
+    if (isVoice) logVoiceSkip(L('voiceSkipNoName', { text: messageText.slice(0, 200) }));
+    return;
+  }
 
   // Respect Whitelist Mode for incoming direct messages from other people
   if (!event.isGroup && !event.isFromMe && cfg.whitelistMode) {
@@ -352,10 +675,13 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
     }
   }
 
-  // Per-chat cooldown (2.5s) to prevent rapid spam loops in busy groups
+  // Spam koruması: ayarlardaki "Ardışık mesaj bekleme süresi" kadar, sohbet içinde kişi başına bekleme.
+  // Böylece bir kişinin hızlı mesajları diğer kişilerin cevaplarını engellemez.
+  const cooldownKey = `${event.remoteJid}|${event.senderPhone || event.senderName}`;
   const now = Date.now();
-  const lastAt = wakeWordLastReplyAt.get(event.remoteJid) || 0;
-  if (now - lastAt < 2500) return;
+  const lastAt = wakeWordLastReplyAt.get(cooldownKey) || 0;
+  const cooldownMs = getEffectiveCooldownMs(cfg);
+  if (cooldownMs > 0 && now - lastAt < cooldownMs) return;
 
   // Require real API key (unless local Ollama)
   const preset = PROVIDER_PRESETS[safeCfg.provider];
@@ -373,27 +699,53 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
     return;
   }
 
-  wakeWordLastReplyAt.set(event.remoteJid, now);
+  wakeWordLastReplyAt.set(cooldownKey, now);
+
+  // Sohbetin medya araçları: liste ve analiz yalnızca bu sohbetin kayıtlarıyla çalışır.
+  const toMediaItem = (m: ChatMediaMeta): MediaListItem => ({
+    id: m.id,
+    kind: m.kind,
+    name: m.fileName,
+    createdAt: m.createdAt,
+  });
+  const chatId = event.remoteJid;
+  const recentMedia = cfg.memoryEnabled && !mediaKind ? listChatMedia(chatId, 3).map(toMediaItem) : [];
+  const mediaTools: MediaTools | undefined =
+    recentMedia.length > 0
+      ? {
+          list: (kind, query) => {
+            const needle = query?.trim().toLowerCase();
+            return listChatMedia(chatId, Number.POSITIVE_INFINITY)
+              .filter((m) => (!kind || m.kind === kind) && (!needle || m.fileName.toLowerCase().includes(needle)))
+              .map(toMediaItem);
+          },
+          analyze: (mediaId, question) => {
+            const meta = getChatMediaMeta(mediaId);
+            if (!meta || meta.chatId !== chatId) throw new MediaError(st('mediaNotFound'));
+            return analyzeChatMedia({ mediaId, question });
+          },
+        }
+      : undefined;
 
   try {
     const result = mediaKind
       ? await generateMediaWakeWordReply({
           kind: mediaKind,
           mimeType: event.mimeType || '',
-          loadMedia: () => {
-            if (!event.downloadMedia) throw new MediaError(st('mediaDownloadFailed'));
-            return event.downloadMedia();
-          },
-          prompt: wakeMatch.cleanedPrompt,
+          fileName: event.fileName || '',
+          loadMedia: loadEventMedia,
+          prompt: effectiveMatch.cleanedPrompt,
           senderName: event.senderName,
           isGroup: event.isGroup,
           history: priorHistory,
         })
       : await generateWakeWordReply({
-          prompt: wakeMatch.cleanedPrompt,
+          prompt: effectiveMatch.cleanedPrompt,
           senderName: event.senderName,
           isGroup: event.isGroup,
           history: priorHistory,
+          recentMedia,
+          mediaTools,
         });
     const generatedImages = result.images;
     if (generatedImages.length > 0) {
@@ -408,6 +760,9 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
       }
     } else {
       await whatsapp.replyToMessage(event.remoteJid, result.reply, event.quotedMsg);
+    }
+    if (result.files.length > 0) {
+      await sendGeneratedFiles(event.remoteJid, result.files, event.quotedMsg, chatMeta, cfg.memoryEnabled);
     }
     if (cfg.memoryEnabled) {
       appendChatMemory(event.remoteJid, 'assistant', result.reply, undefined, chatMeta);
@@ -449,6 +804,7 @@ async function handleIncomingWhatsAppMessage(event: IncomingWhatsAppMessage): Pr
 async function processIncomingCommand(
   commandText: string,
   source: 'web' | 'self-chat',
+  activeDocumentId?: string | null,
 ): Promise<{ userMsg: ChatMessage; assistantMsg: ChatMessage; actions: PendingAction[] }> {
   const userMsg: ChatMessage = {
     id: `msg_${crypto.randomUUID().slice(0, 8)}`,
@@ -514,12 +870,35 @@ async function processIncomingCommand(
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
   try {
+    // Panelde aktif belge varsa metni bağlam olarak verilir; modelin ürettiği dosyalar sohbete eklenir.
+    let documentContext: ChatDocumentContext | undefined;
+    if (source === 'web' && activeDocumentId) {
+      try {
+        documentContext = await loadChatDocumentContext(activeDocumentId);
+      } catch {
+        documentContext = undefined;
+      }
+    }
+    const generatedFiles: GeneratedFile[] = [];
     const result = await runAiCommand(commandText, history, source, {
       getSearchableContacts,
       getStatus: () => whatsapp.getStatus(),
       createPendingAction,
       isContactAllowed,
+      document: documentContext,
+      files: source === 'web' ? generatedFiles : undefined,
     });
+    const savedFiles = generatedFiles
+      .map((file) =>
+        saveChatMedia({
+          chatId: WEB_CHAT_ID,
+          kind: 'document',
+          mimeType: file.mimeType,
+          fileName: file.fileName,
+          buffer: file.buffer,
+        }),
+      )
+      .filter((item): item is ChatMediaMeta => item !== null);
 
     const assistantMsg: ChatMessage = {
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,
@@ -528,6 +907,7 @@ async function processIncomingCommand(
       timestamp: new Date().toISOString(),
       source,
       pendingActionId: result.pendingActions[0]?.id,
+      attachments: savedFiles.length > 0 ? savedFiles.map((item) => mediaItemFor(item)) : undefined,
       toolTrace: result.toolTrace,
     };
     chatMessages.push(assistantMsg);
@@ -573,6 +953,10 @@ async function processIncomingCommand(
 }
 
 // ---------- Socket.io (Direct Access — No Password Gate) ----------
+// Kayıtlı arayüz dili açılışta uygulanır: karşılama ve sunucu mesajları yeniden başlatmada da seçilen dilde kalır.
+const savedUiLanguage = normalizeLanguage(getConfig().uiLanguage);
+if (savedUiLanguage) setUiLanguage(savedUiLanguage);
+
 io.on('connection', (socket) => {
   socket.join('authenticated');
   setUiLanguage(socket.handshake.auth?.language);
@@ -586,6 +970,7 @@ io.on('connection', (socket) => {
     logs: getLogs().slice(0, 200),
     memoryStats: getMemoryStats(),
     memoryChats: getMemoryChatSummaries(),
+    memoryFiles: listMediaFiles(),
     networkUrls: getNetworkInfo(),
   });
 });
@@ -600,6 +985,27 @@ function getNetworkInfo() {
 }
 
 // ---------- API Routes ----------
+// Arayüz dili sunucuda (data/config.json) saklanır: tarayıcı değişse ya da Docker yeniden başlasa da seçim korunur.
+app.get('/api/ui-language', (_req: Request, res: Response) => {
+  res.json({ language: normalizeLanguage(getConfig().uiLanguage) });
+});
+
+app.put('/api/ui-language', (req: Request, res: Response) => {
+  const language = normalizeLanguage(req.body?.language);
+  if (!language) {
+    res.status(400).json({ error: 'invalid language' });
+    return;
+  }
+  try {
+    updateConfig({ uiLanguage: language });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'save failed' });
+    return;
+  }
+  setUiLanguage(language);
+  res.json({ ok: true, language });
+});
+
 app.get('/api/state', (_req: Request, res: Response) => {
   res.json({
     whatsapp: whatsapp.getStatus(),
@@ -611,6 +1017,7 @@ app.get('/api/state', (_req: Request, res: Response) => {
     presets: PROVIDER_PRESETS,
     memoryStats: getMemoryStats(),
     memoryChats: getMemoryChatSummaries(),
+    memoryFiles: listMediaFiles(),
     networkUrls: getNetworkInfo(),
   });
 });
@@ -627,6 +1034,8 @@ app.put('/api/config', (req: Request, res: Response) => {
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
       clearApiKey: body.clearApiKey === true,
+      clearApiKeyFor:
+        typeof body.clearApiKeyFor === 'string' ? (body.clearApiKeyFor as AIProviderId) : undefined,
       model: typeof body.model === 'string' ? body.model : undefined,
       imageModel: typeof body.imageModel === 'string' ? body.imageModel : undefined,
       systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
@@ -646,6 +1055,8 @@ app.put('/api/config', (req: Request, res: Response) => {
         typeof body.autoReplyGroups === 'boolean' ? body.autoReplyGroups : undefined,
       autoReplyContacts:
         typeof body.autoReplyContacts === 'boolean' ? body.autoReplyContacts : undefined,
+      replyToAllMessages:
+        typeof body.replyToAllMessages === 'boolean' ? body.replyToAllMessages : undefined,
       voiceRepliesEnabled:
         typeof body.voiceRepliesEnabled === 'boolean' ? body.voiceRepliesEnabled : undefined,
       memoryEnabled: typeof body.memoryEnabled === 'boolean' ? body.memoryEnabled : undefined,
@@ -715,7 +1126,8 @@ app.post('/api/ai/test', asyncRoute(async (req: Request, res: Response) => {
 
 app.post('/api/chat', asyncRoute(async (req: Request, res: Response) => {
   const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-  if (!message) {
+  const attachmentId = typeof req.body?.attachmentId === 'string' ? req.body.attachmentId.trim() : '';
+  if (!message && !attachmentId) {
     res.status(400).json({ error: st('emptyCommand') });
     return;
   }
@@ -723,12 +1135,95 @@ app.post('/api/chat', asyncRoute(async (req: Request, res: Response) => {
     res.status(400).json({ error: st('commandTooLong') });
     return;
   }
-  const result = await processIncomingCommand(message, 'web');
+  if (attachmentId) {
+    const result = await processWebAttachmentChat(message, attachmentId);
+    if (!result) {
+      res.status(404).json({ error: st('mediaNotFound') });
+      return;
+    }
+    res.json({ ok: true, ...result });
+    return;
+  }
+  const result = await processIncomingCommand(message, 'web', activeWebDocumentId);
   res.json({ ok: true, ...result });
 }));
 
+// Dosya yükleme: ham gövde (application/octet-stream), dosya adı X-File-Name başlığında (URL kodlu).
+function decodeHeaderName(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  try {
+    return decodeURIComponent(value).slice(0, 200);
+  } catch {
+    return value.slice(0, 200);
+  }
+}
+
+app.post(
+  '/api/chat/attachment',
+  express.raw({ type: () => true, limit: MEDIA_SAVE_MAX_FILE_BYTES }),
+  (req: Request, res: Response) => {
+    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const fileName = path.basename(decodeHeaderName(req.headers['x-file-name']));
+    const mimeType = typeof req.headers['x-file-type'] === 'string' ? req.headers['x-file-type'] : '';
+    const format = documentFormatFromName(fileName, mimeType);
+    if (!format) {
+      res.status(400).json({ error: st('mediaUnsupportedDoc') });
+      return;
+    }
+    if (buffer.length === 0) {
+      res.status(400).json({ error: st('mediaDownloadFailed') });
+      return;
+    }
+    const meta = saveChatMedia({
+      chatId: WEB_CHAT_ID,
+      kind: 'document',
+      mimeType: DOCUMENT_MIME[format],
+      fileName,
+      buffer,
+    });
+    if (!meta) {
+      res.status(400).json({ error: st('mediaDownloadFailed') });
+      return;
+    }
+    emitMemoryUpdated();
+    res.json({ ok: true, file: mediaItemFor(meta) });
+  },
+);
+
+app.get('/api/media', (_req: Request, res: Response) => {
+  res.json({ files: listMediaFiles() });
+});
+
+app.get('/api/media/:id/download', (req: Request, res: Response) => {
+  const stored = readChatMedia(String(req.params.id || ''));
+  if (!stored) {
+    res.status(404).json({ error: st('mediaNotFound') });
+    return;
+  }
+  res.setHeader('Content-Type', stored.meta.mimeType || 'application/octet-stream');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename*=UTF-8''${encodeURIComponent(stored.meta.fileName)}`,
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(stored.buffer);
+});
+
+app.delete('/api/media/:id', (req: Request, res: Response) => {
+  const removedId = String(req.params.id || '');
+  if (removedId === activeWebDocumentId) activeWebDocumentId = null;
+  const removed = deleteChatMediaFiles([removedId]);
+  if (removed === 0) {
+    res.status(404).json({ error: st('mediaNotFound') });
+    return;
+  }
+  emitMemoryUpdated();
+  res.json({ ok: true });
+});
+
 app.post('/api/chat/clear', (_req: Request, res: Response) => {
   chatMessages.length = 0;
+  activeWebDocumentId = null;
   chatMessages.push({
     id: `msg_${crypto.randomUUID().slice(0, 8)}`,
     role: 'assistant',
@@ -744,6 +1239,7 @@ app.get('/api/memory', (_req: Request, res: Response) => {
   res.json({
     memoryStats: getMemoryStats(),
     memoryChats: getMemoryChatSummaries(),
+    memoryFiles: listMediaFiles(),
   });
 });
 
@@ -958,7 +1454,7 @@ app.post('/api/whatsapp/reconnect', asyncRoute(async (_req: Request, res: Respon
   res.json({ ok: true, status: whatsapp.getStatus() });
 }));
 
-// Bağlantı yöntemi: 'qr' veya 'phone' (telefon numarası, ülke koduyla, örn. 905551234567)
+// Bağlantı yöntemi: 'qr' veya 'phone' (telefon numarası, ülke koduyla)
 app.post('/api/whatsapp/connect', asyncRoute(async (req: Request, res: Response) => {
   const method = req.body?.method === 'phone' ? 'phone' : 'qr';
   if (method === 'phone') {

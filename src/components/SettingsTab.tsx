@@ -17,11 +17,13 @@ import {
   Mic,
   Users,
   User,
+  Download,
 } from 'lucide-react';
 import type {
   AIPersonality,
   AIProviderId,
   ChatMemoryMessage,
+  MediaFileItem,
   MemoryChatSummary,
   MemoryStats,
   ProviderPreset,
@@ -54,6 +56,14 @@ interface SettingsTabProps {
   onDeleteChatMemory: (chatId: string) => Promise<string | null>;
   onLoadChatMessages: (chatId: string) => Promise<{ messages: ChatMemoryMessage[]; error?: string }>;
   onDeleteChatMessages: (chatId: string, ids: string[]) => Promise<string | null>;
+  memoryFiles: MediaFileItem[];
+  onDeleteFile: (id: string) => Promise<string | null>;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const PERSONALITY_IDS: Array<{
@@ -78,6 +88,8 @@ export function SettingsTab({
   onDeleteChatMemory,
   onLoadChatMessages,
   onDeleteChatMessages,
+  memoryFiles,
+  onDeleteFile,
 }: SettingsTabProps) {
   const t = useT();
   const tr = useRichT();
@@ -117,8 +129,24 @@ export function SettingsTab({
   const [messagesLoadingId, setMessagesLoadingId] = useState<string | null>(null);
   const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
   const [msgBusy, setMsgBusy] = useState(false);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+
+  const handleDeleteFile = async (id: string) => {
+    if (!window.confirm(t('setFileDeleteConfirm'))) return;
+    setDeletingFileId(id);
+    setMemoryFeedback(null);
+    try {
+      const err = await onDeleteFile(id);
+      if (err) setMemoryFeedback({ ok: false, text: err });
+    } finally {
+      setDeletingFileId(null);
+    }
+  };
 
   const displayBotName = botName.trim() || config.botName;
+
+  // Anahtar durumu formda seçili sağlayıcıya göre gösterilir (aktif sağlayıcıya göre değil).
+  const savedKey = config.providerKeys?.[provider] ?? { hasKey: false, masked: '', source: 'none' as const };
 
   const toggleChatSelected = (chatId: string) => {
     setSelectedChatIds((cur) =>
@@ -320,7 +348,7 @@ export function SettingsTab({
   const handleClearKey = async () => {
     setSaving(true);
     try {
-      const err = await onSaveConfig({ clearApiKey: true });
+      const err = await onSaveConfig({ clearApiKey: true, clearApiKeyFor: provider });
       if (err) {
         setSaveFeedback({ ok: false, text: err });
       } else {
@@ -557,7 +585,7 @@ export function SettingsTab({
                   <ExternalLink className="w-3 h-3" />
                 </a>
               )}
-              {config.apiKeySource === 'custom' && (
+              {savedKey.source === 'custom' && (
                 <button
                   type="button"
                   onClick={handleClearKey}
@@ -574,11 +602,10 @@ export function SettingsTab({
             value={apiKeyInput}
             onChange={(e) => setApiKeyInput(e.target.value)}
             placeholder={
-              config.hasApiKey
+              savedKey.hasKey
                 ? t('setKeySaved', {
-                    masked: config.maskedApiKey,
-                    source:
-                      config.apiKeySource === 'env' ? t('setSourceEnv') : t('setSourceCustom'),
+                    masked: savedKey.masked,
+                    source: savedKey.source === 'env' ? t('setSourceEnv') : t('setSourceCustom'),
                   })
                 : t('setKeyPh')
             }
@@ -933,6 +960,12 @@ export function SettingsTab({
                 <span className="text-slate-200">{t('setChatsCount', { count: memoryStats.chatCount })}</span>
                 <span aria-hidden="true"> · </span>
                 <span className="text-slate-200">{t('setMsgCount', { count: memoryStats.messageCount })}</span>
+                {memoryStats.fileCount > 0 && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <span className="text-slate-200">{t('setFilesCount', { count: memoryStats.fileCount })}</span>
+                  </>
+                )}
               </div>
               {memoryFeedback && (
                 <div className={memoryFeedback.ok ? 'text-emerald-400' : 'text-red-400'}>
@@ -970,6 +1003,46 @@ export function SettingsTab({
               <span>{t('setClearAllMem')}</span>
             </button>
           </div>
+
+          {memoryFiles.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-slate-300">{t('setFilesTitle')}</div>
+              <ul className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-[#0B0F17] max-h-72 overflow-y-auto">
+                {memoryFiles.map((file) => (
+                  <li key={file.id} className="flex items-center gap-3 px-3.5 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm text-slate-200 truncate">{file.name}</div>
+                      <div className="text-xs text-slate-500 tabular-nums truncate">
+                        {file.chatName} · {formatFileSize(file.sizeBytes)} · {new Date(file.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <a
+                      href={`/api/media/${encodeURIComponent(file.id)}/download`}
+                      aria-label={t('setFileDownload')}
+                      title={t('setFileDownload')}
+                      className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-300 hover:text-emerald-300 hover:bg-slate-800 cursor-pointer shrink-0"
+                    >
+                      <Download className="w-4 h-4" />
+                    </a>
+                    <button
+                      type="button"
+                      disabled={deletingFileId === file.id}
+                      onClick={() => handleDeleteFile(file.id)}
+                      aria-label={t('setFileDelete')}
+                      title={t('setFileDelete')}
+                      className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-300 hover:text-red-300 hover:bg-slate-800 cursor-pointer disabled:opacity-40 shrink-0"
+                    >
+                      {deletingFileId === file.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {memoryChats.length > 0 && (
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1196,8 +1269,9 @@ export function SettingsTab({
               min={1}
               max={60}
               value={sendCooldownSec}
+              disabled={!selfChatEnabled}
               onChange={(e) => setSendCooldownSec(Number(e.target.value) || 4)}
-              className="w-full h-11 px-3.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-sm font-mono tabular-nums text-slate-100 focus:outline-none focus:border-emerald-500"
+              className="w-full h-11 px-3.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-sm font-mono tabular-nums text-slate-100 focus:outline-none focus:border-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed"
             />
           </div>
         </div>

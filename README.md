@@ -63,7 +63,7 @@ Open **http://localhost:3000**. See [DOCKER.md](DOCKER.md) for details (Turkish)
 1. Open the panel. It has no password and opens directly.
 2. Go to the **Connection** tab and choose one of:
    - **QR code**: scan it with WhatsApp → Linked devices → Link a device.
-   - **Phone number**: enter your number with the country code (e.g. `905551234567`). WhatsApp shows an 8-character code; on your phone choose *Link with phone number instead* and type the code.
+   - **Phone number**: enter your number with the country code, without `+` or a leading `0`. WhatsApp shows an 8-character code; on your phone choose *Link with phone number instead* and type the code.
 3. Go to the **Settings** tab, choose the AI provider, enter the API key, and type the model name. Use **Test** to check the connection.
 
 To log out of WhatsApp, use **Reset session** on the Connection tab. You can then connect again with either method.

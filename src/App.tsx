@@ -41,6 +41,7 @@ import type {
   ProviderPreset,
   SafeAppConfig,
   WhatsAppStatusSnapshot,
+  MediaFileItem,
 } from './types';
 
 const WHATSAPP_STATE_META: Record<
@@ -170,8 +171,9 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
-  const [memoryStats, setMemoryStats] = useState<MemoryStats>({ chatCount: 0, messageCount: 0 });
+  const [memoryStats, setMemoryStats] = useState<MemoryStats>({ chatCount: 0, messageCount: 0, fileCount: 0 });
   const [memoryChats, setMemoryChats] = useState<MemoryChatSummary[]>([]);
+  const [memoryFiles, setMemoryFiles] = useState<MediaFileItem[]>([]);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [sendingChat, setSendingChat] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -218,6 +220,7 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
           presets: Record<AIProviderId, ProviderPreset>;
           memoryStats?: MemoryStats;
           memoryChats?: MemoryChatSummary[];
+          memoryFiles?: MediaFileItem[];
           networkUrls: NetworkInfo;
         };
         if (cancelled) return;
@@ -230,6 +233,7 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
         setPresets(data.presets);
         if (data.memoryStats) setMemoryStats(data.memoryStats);
         if (data.memoryChats) setMemoryChats(data.memoryChats);
+        if (data.memoryFiles) setMemoryFiles(data.memoryFiles);
         setNetworkInfo(data.networkUrls);
       })
       .finally(() => {
@@ -307,10 +311,15 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
 
     socket.on(
       'memory:updated',
-      (payload: MemoryStats | { stats: MemoryStats; chats: MemoryChatSummary[] }) => {
+      (
+        payload:
+          | MemoryStats
+          | { stats: MemoryStats; chats: MemoryChatSummary[]; files?: MediaFileItem[] },
+      ) => {
         if ('stats' in payload) {
           setMemoryStats(payload.stats);
           setMemoryChats(payload.chats);
+          if (payload.files) setMemoryFiles(payload.files);
         } else {
           setMemoryStats(payload);
         }
@@ -326,12 +335,12 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
 
   // ---------- Handlers ----------
 
-  const handleSendChat = async (text: string) => {
+  const handleSendChat = async (text: string, attachmentId?: string) => {
     setSendingChat(true);
     try {
       const res = await authFetch('/api/chat', {
         method: 'POST',
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, ...(attachmentId ? { attachmentId } : {}) }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -343,6 +352,42 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
     } finally {
       setSendingChat(false);
     }
+  };
+
+  // Dosya yükleme: ham gövde olarak gönderilir; ad ve tür başlıklarla iletilir.
+  const handleUploadFile = async (file: File): Promise<MediaFileItem | null> => {
+    try {
+      const res = await authFetch('/api/chat/attachment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-File-Type': file.type || '',
+        },
+        body: file,
+      });
+      const data = (await res.json().catch(() => ({}))) as { file?: MediaFileItem; error?: string };
+      if (!res.ok || !data.file) {
+        showToast(data.error || t('toastCommandFailed'));
+        return null;
+      }
+      const uploaded = data.file;
+      setMemoryFiles((prev) => [uploaded, ...prev.filter((f) => f.id !== uploaded.id)]);
+      return uploaded;
+    } catch {
+      showToast(t('toastCommandFailed'));
+      return null;
+    }
+  };
+
+  const handleDeleteFile = async (id: string): Promise<string | null> => {
+    const res = await authFetch(`/api/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      return data.error || t('toastCommandFailed');
+    }
+    setMemoryFiles((prev) => prev.filter((f) => f.id !== id));
+    return null;
   };
 
   const handleClearChat = async () => {
@@ -702,6 +747,7 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
               whatsappStatus={whatsappStatus}
               sending={sendingChat}
               onSendMessage={handleSendChat}
+              onUploadFile={handleUploadFile}
               onClearChat={handleClearChat}
               onConfirmAction={handleConfirmAction}
               onCancelAction={handleCancelAction}
@@ -736,6 +782,8 @@ function Dashboard({ onOpenLanguage }: { onOpenLanguage: () => void }) {
             <SettingsTab
               config={config}
               presets={presets}
+              memoryFiles={memoryFiles}
+              onDeleteFile={handleDeleteFile}
               onSaveConfig={handleSaveConfig}
               onTestConnection={handleTestAi}
               memoryStats={memoryStats}

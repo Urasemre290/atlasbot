@@ -11,8 +11,16 @@ import {
   AlertCircle,
   Loader2,
   User,
+  Paperclip,
+  Download,
 } from 'lucide-react';
-import type { ChatMessage, PendingAction, SafeAppConfig, WhatsAppStatusSnapshot } from '../types';
+import type {
+  ChatMessage,
+  MediaFileItem,
+  PendingAction,
+  SafeAppConfig,
+  WhatsAppStatusSnapshot,
+} from '../types';
 import { useLocale, useSpeechLang, useT } from '../LanguageContext';
 
 interface SpeechRecognitionInstance {
@@ -26,13 +34,46 @@ interface SpeechRecognitionInstance {
   onend: (() => void) | null;
 }
 
+// Dosya yükleme kabul edilen biçimler (sunucudaki belge okuyucusuyla aynı).
+const ATTACH_ACCEPT = '.pdf,.docx,.odt,.xlsx,.csv,.txt,.md,.json';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function AttachmentChip({ file, downloadable }: { file: MediaFileItem; downloadable: boolean }) {
+  const content = (
+    <>
+      <Paperclip className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+      <span className="truncate max-w-[220px]">{file.name}</span>
+      <span className="text-slate-500 shrink-0">{formatBytes(file.sizeBytes)}</span>
+      {downloadable && <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+    </>
+  );
+  const className =
+    'inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#0B0F17] border border-slate-800 text-xs text-slate-200 max-w-full';
+  return downloadable ? (
+    <a
+      href={`/api/media/${encodeURIComponent(file.id)}/download`}
+      className={`${className} hover:border-emerald-500/50 transition-colors`}
+    >
+      {content}
+    </a>
+  ) : (
+    <div className={className}>{content}</div>
+  );
+}
+
 interface ChatTabProps {
   messages: ChatMessage[];
   pendingActions: PendingAction[];
   config: SafeAppConfig;
   whatsappStatus: WhatsAppStatusSnapshot;
   sending: boolean;
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string, attachmentId?: string) => Promise<void>;
+  onUploadFile: (file: File) => Promise<MediaFileItem | null>;
   onClearChat: () => Promise<void>;
   onConfirmAction: (actionId: string, messageText: string) => Promise<string | null>;
   onCancelAction: (actionId: string) => Promise<void>;
@@ -202,6 +243,7 @@ export function ChatTab({
   whatsappStatus,
   sending,
   onSendMessage,
+  onUploadFile,
   onClearChat,
   onConfirmAction,
   onCancelAction,
@@ -212,11 +254,15 @@ export function ChatTab({
   const locale = useLocale();
   const speechLang = useSpeechLang();
   const samplePrompts = [t('chatSample1'), t('chatSample2'), t('chatSample3')];
-  const needsApiKey = config.provider !== 'ollama' && !config.hasApiKey;
+  // Özel (custom) sağlayıcı anahtarsız da çalışabilir; yalnızca diğer sağlayıcılar anahtar ister.
+  const needsApiKey = config.provider !== 'ollama' && config.provider !== 'custom' && !config.hasApiKey;
   const isBlocked = !config.botActive || needsApiKey;
   const [input, setInput] = useState('');
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<MediaFileItem | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -234,9 +280,23 @@ export function ChatTab({
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || sending) return;
+    if ((!trimmed && !pendingFile) || sending || uploading) return;
+    const attachmentId = pendingFile?.id;
     setInput('');
-    await onSendMessage(trimmed);
+    setPendingFile(null);
+    await onSendMessage(trimmed, attachmentId);
+  };
+
+  const handleFilePick = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    try {
+      const uploaded = await onUploadFile(file);
+      if (uploaded) setPendingFile(uploaded);
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
   const toggleVoice = () => {
@@ -370,6 +430,14 @@ export function ChatTab({
                 <div className="whitespace-pre-wrap break-words">{msg.content}</div>
               </div>
 
+              {msg.attachments && msg.attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2 max-w-[88%] sm:max-w-[78%]">
+                  {msg.attachments.map((file) => (
+                    <AttachmentChip key={file.id} file={file} downloadable />
+                  ))}
+                </div>
+              )}
+
               <div className="flex items-center gap-2 text-xs text-slate-500 px-1 tabular-nums">
                 <span>
                   {isUser
@@ -478,7 +546,48 @@ export function ChatTab({
         {voiceNote && (
           <div className="text-xs text-amber-300 px-1">{voiceNote}</div>
         )}
+        {(pendingFile || uploading) && (
+          <div className="flex items-center gap-2 px-1">
+            {uploading ? (
+              <span className="inline-flex items-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                {t('chatFileUploading')}
+              </span>
+            ) : (
+              pendingFile && (
+                <>
+                  <AttachmentChip file={pendingFile} downloadable={false} />
+                  <button
+                    type="button"
+                    onClick={() => setPendingFile(null)}
+                    aria-label={t('chatFileRemove')}
+                    className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )
+            )}
+          </div>
+        )}
         <div className="flex items-end gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={ATTACH_ACCEPT}
+            className="hidden"
+            onChange={(e) => void handleFilePick(e.target.files?.[0])}
+          />
+          <button
+            type="button"
+            disabled={isBlocked || uploading || sending}
+            onClick={() => fileInputRef.current?.click()}
+            aria-label={t('chatAttachAria')}
+            title={t('chatAttachAria')}
+            className="h-11 w-11 rounded-xl flex items-center justify-center shrink-0 border bg-[#111827] border-slate-800 hover:border-slate-700 text-slate-300 transition-colors cursor-pointer disabled:opacity-40"
+          >
+            <Paperclip className="w-5 h-5" />
+          </button>
           <button
             type="button"
             disabled={isBlocked}
@@ -518,7 +627,7 @@ export function ChatTab({
 
           <button
             type="submit"
-            disabled={sending || !input.trim() || isBlocked}
+            disabled={sending || uploading || (!input.trim() && !pendingFile) || isBlocked}
             aria-label={t('chatSendAria')}
             className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 shrink-0 transition-colors cursor-pointer"
           >
