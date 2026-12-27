@@ -1,0 +1,57 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - atlasbot-android.zip
+      - .github/workflows/build-android-apk.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-35,build-tools;35.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Prepare Android project
+        run: |
+          mkdir -p "$RUNNER_TEMP/atlasbot"
+          unzip atlasbot-android.zip -d "$RUNNER_TEMP/atlasbot"
+          cd "$RUNNER_TEMP/atlasbot/atlasbot-main"
+          node android/hazirla.mjs
+
+      - name: Build debug APK
+        run: gradle --no-daemon assembleDebug
+        working-directory: ${{ runner.temp }}/atlasbot/atlasbot-main/android
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlasbot-android-debug-apk
+          path: ${{ runner.temp }}/atlasbot/atlasbot-main/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
