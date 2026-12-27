@@ -14,9 +14,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -41,7 +38,9 @@ jobs:
       - name: Prepare Android project
         run: |
           mkdir -p "$RUNNER_TEMP/atlasbot"
-          unzip atlasbot-android.zip -d "$RUNNER_TEMP/atlasbot"
+          curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/atlasbot-android.zip" \
+            -o "$RUNNER_TEMP/atlasbot-android.zip"
+          unzip "$RUNNER_TEMP/atlasbot-android.zip" -d "$RUNNER_TEMP/atlasbot"
           cd "$RUNNER_TEMP/atlasbot/atlasbot-main"
           node android/hazirla.mjs
 
