@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark background avoids a white flash before the panel loads. Matches the panel's #0B0F17. -->
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#FF0B0F17</item>
+        <item name="android:statusBarColor">#FF0B0F17</item>
+        <item name="android:navigationBarColor">#FF0B0F17</item>
+    </style>
+</resources>

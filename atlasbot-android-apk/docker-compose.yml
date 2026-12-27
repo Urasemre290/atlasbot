@@ -1,0 +1,28 @@
+services:
+  atlasbot:
+    build: .
+    # Docker image names must be lowercase
+    image: atlasbot-control-center
+    container_name: atlasbot
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Values inside the container (regardless of what .env says)
+      PORT: 3000
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+    ports:
+      # The panel has no password: it is published only on this machine's loopback address
+      - "127.0.0.1:${PORT:-3000}:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - atlasbot-data:/app/data
+      # Must match a volume declared below
+      - atlasbot-wa-auth:/app/.wa_auth
+
+volumes:
+  atlasbot-data:
+  atlasbot-wa-auth:

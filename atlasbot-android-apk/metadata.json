@@ -1,0 +1,6 @@
+{
+  “name”: “Universal WhatsApp AI Command Center”,
+  “description”: “A command center that connects multiple AI providers (Google Gemini, OpenAI, Groq, OpenRouter, DeepSeek, Ollama Claude) to your personal WhatsApp account via a secure, human-verified control panel.”,
+  “requestFramePermissions”: [“microphone”],
+  “majorCapabilities”: [“MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API”]
+}
