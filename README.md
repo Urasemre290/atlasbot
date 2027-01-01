@@ -39,7 +39,7 @@ Turn automatic replies off in the panel's settings if you do not want this.
 ## Quick start (Node.js)
 
 ```bash
-git clone https://github.com/Urasemre290/atlas-bot.git
+git clone https://github.com/aicoderknight/atlas-bot.git
 cd atlas-bot
 npm install
 npm start
